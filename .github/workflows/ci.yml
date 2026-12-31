@@ -23,7 +23,8 @@ jobs:
         run: |
           cargo-rattle prove --no-cache 2>&1 | tee proof.txt
           grep -q 'Proved .*`clamp`' proof.txt
-          mkdir out && cp target/prove/bin/clamp out/clamp && cp proof.txt out/
+          mkdir out && cp target/prove/bin/clamp proof.txt LICENSE out/
+          sh .github/licenses.sh out/THIRD-PARTY.txt
       - uses: actions/upload-artifact@v7
         with:
           name: linux
@@ -105,7 +106,7 @@ jobs:
           test "$(out/clamp --version)" = "clamp ${GITHUB_REF_NAME#v}"
           mkdir release
           cp out/clamp release/clamp-x86_64-linux
-          cp out/proof.txt release/proof.txt
+          cp out/proof.txt out/LICENSE out/THIRD-PARTY.txt release/
           cp win/clamp.exe release/clamp-x86_64-windows-unproved.exe
           cd release && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - uses: actions/attest-build-provenance@v4
