@@ -4,8 +4,8 @@ The five crates here (`format`, `lemmas`, `bytes`, `common`, `inflate`) are the 
 [`rattle/examples/zlib`](https://github.com/rattle-foundation/rattle/tree/8daa83109d30d9ced846248bc12fa9a2cc5f8225/rattle/examples/zlib)
 at commit `8daa831`. They are copied without changes, and only the Bazel files are left out.
 
-They are Copyright 2026 Anthropic PBC under the Apache License 2.0 (`LICENSE-APACHE`). `NOTICE` is that
-project's own notice, and `LICENSE-ZLIB` is the licence of the zlib code that one file adapts. Clamp's MIT
+They are Copyright 2026 Anthropic PBC under the Apache License 2.0 (`LICENSE-APACHE`). `NOTICE-RATTLE` is the
+notice of the whole project, `NOTICE` is the one of its `rattle/` folder, and `LICENSE-ZLIB` is the licence of the zlib code that one file adapts. Clamp's MIT
 licence does not cover this folder.
 
 What Clamp relies on is the contract of `inflate::inflate`: it is total, it never writes past the buffer that
