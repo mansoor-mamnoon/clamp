@@ -1,0 +1,107 @@
+//! G4: where a link in an archive may point.
+
+use crate::path::{BadName, SafePath, check_segment};
+
+/// Why a link's target is refused.
+#[derive(Clone, Copy)]
+pub enum BadTarget {
+    Nothing,
+    Absolute,
+    Leaves,
+    /// A `..` after a name. That name could be a link too, and then nobody can tell from the text where this leads.
+    UpAfterDown,
+    TooLong,
+    Name(BadName),
+}
+
+/// A symlink's target: so many times `..`, and then names that lead down.
+#[derive(Drop)]
+pub struct Target {
+    pub ups: usize,
+    pub down: Vec<Vec<u8>>,
+}
+
+const MOST_BYTES: usize = 4095;
+
+/// [G4] Reads a symlink's target, or says why it is refused.
+///
+/// `inside` says: wherever the target folder is, a system that starts in the link's own folder, goes up `ups` times
+/// and then down along `down`, ends up inside the target folder.
+pub fn resolve(link: &SafePath, target: &[u8]) -> Result<Target, BadTarget>
+    ensures inside {
+        (it : _) → result ≡ Ok it → (folder : _)
+        → specs.IsInside folder (specs.walk (specs.climb (specs.walk folder (specs.front link.now)) it.ups) it.down)
+    }
+    ensures segments { (it : _) → result ≡ Ok it → specs.AllSegments it.down }
+{
+    if target.len() == 0 {
+        return Err(BadTarget::Nothing);
+    }
+    if target.len() > MOST_BYTES {
+        return Err(BadTarget::TooLong);
+    }
+    if target[0] == b'/' {
+        return Err(BadTarget::Absolute);
+    }
+    let depth = link.names().len();
+    let mut found = Target { ups: 0, down: Vec::new() };
+    let mut part = Vec::new();
+    for &b in target {
+        if b == b'/' {
+            follow(&mut found, part, depth)?;
+            part = Vec::new();
+        } else {
+            part.push(b);
+        }
+    }
+    follow(&mut found, part, depth)?;
+    Ok(found)
+}
+
+/// Adds one part of a target. `depth` counts the link's own name, so it is one more than the folders that it is in.
+fn follow(found: &mut Target, part: Vec<u8>, depth: usize) -> Result<(), BadTarget>
+    requires { specs.AllSegments found.old.down × (found.old.ups ≤ depth - 1) }
+    ensures { specs.AllSegments found.new.down × (found.new.ups ≤ depth - 1) }
+{
+    if part.len() == 0 || part.len() == 1 && part[0] == b'.' {
+        return Ok(());
+    }
+    if part.len() == 2 && part[0] == b'.' && part[1] == b'.' {
+        if found.down.len() > 0 {
+            return Err(BadTarget::UpAfterDown);
+        }
+        if depth < 2 || found.ups >= depth - 1 {
+            return Err(BadTarget::Leaves);
+        }
+        found.ups += 1;
+        return Ok(());
+    }
+    if let Err(bad) = check_segment(&part) {
+        return Err(BadTarget::Name(bad));
+    }
+    found.down.push(part);
+    Ok(())
+}
+
+impl Target {
+    /// The target as text, for the system. It is written anew from the parts that were checked.
+    pub fn text(&self) -> Vec<u8> {
+        let mut text = Vec::new();
+        for _up in 0..self.ups {
+            if text.len() > 0 {
+                text.push(b'/');
+            }
+            text.extend_from_slice(b"..");
+        }
+        for name in self.down.as_slice() {
+            if text.len() > 0 {
+                text.push(b'/');
+            }
+            text.extend_from_slice(name);
+        }
+        if text.len() == 0 {
+            text.push(b'.');
+        }
+        text
+    }
+}
