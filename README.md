@@ -87,6 +87,7 @@ Each push proves everything from nothing, then runs these on the program that th
 
 - **Attacks.** [`corpus/evil`](corpus/evil) has 50 archives that try known attacks: Zip Slip, a write through a symlink, CVE-2025-8088, CVE-2025-62518, zip bombs, and broken headers. A tool extracts each one and compares the disk before and after.
 - **Real archives.** Git, CPython, Redis and others, as zip and tar.gz, come out the same as from `bsdtar`, file by file.
+- **Speed.** Faster than `bsdtar` and `unzip` on the 11 archives we time, at the cost of memory. [The numbers](bench/README.md).
 - **Fuzzing.** Changed copies of the attack archives: no crash, and nothing outside the target folder.
 
 ```sh
