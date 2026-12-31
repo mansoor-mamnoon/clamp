@@ -1,0 +1,263 @@
+//! [G3] Reads a tar: ustar, pax and GNU long names. The crate is `#![total]`, so for any bytes at all this ends, never
+//! panics, never reads outside of `data` and never overflows.
+
+use crate::bytes::{has_at, part, until_nul};
+use crate::entry::{Damage, Entry, Kind, Packing};
+
+const BLOCK: usize = 512;
+
+/// What the extra headers before an entry say of it.
+#[derive(Drop)]
+struct Extra {
+    name: Option<Vec<u8>>,
+    target: Option<Vec<u8>>,
+    size: Option<u64>,
+    sparse: bool,
+}
+
+impl Extra {
+    fn none() -> Extra {
+        Extra { name: None, target: None, size: None, sparse: false }
+    }
+}
+
+pub fn is_tar(data: &[u8]) -> bool {
+    match part(data, 0, BLOCK) {
+        Some(header) => has_at(header, 257, b"ustar") || (header[0] != 0 && has_right_sum(header)),
+        None => false,
+    }
+}
+
+pub fn read(data: &[u8]) -> Result<Vec<Entry>, Damage> {
+    let mut entries = Vec::new();
+    let mut extra = Extra::none();
+    let mut at = 0;
+    while at < data.len() {
+        let Some(header) = part(data, at, BLOCK) else {
+            return Err(Damage::Truncated);
+        };
+        if is_blank(header) {
+            break;
+        }
+        if !has_right_sum(header) {
+            return Err(Damage::BadHeader);
+        }
+        let flag = header[156];
+        let is_extra = flag == b'L' || flag == b'K' || flag == b'x' || flag == b'g';
+        // A link, a folder or a device has no data, whatever its header says.
+        let size = if b'1' <= flag && flag <= b'6' {
+            0
+        } else {
+            let said = number(&header[124..136])?;
+            match extra.size {
+                Some(size) if !is_extra => size,
+                _ => said,
+            }
+        };
+        let start = at + BLOCK;
+        if size > (data.len() - start) as u64 {
+            return Err(Damage::Truncated);
+        }
+        let size = size as usize;
+        let body = &data[start..start + size];
+        if flag == b'L' {
+            extra.name = Some(until_nul(body).to_vec());
+        } else if flag == b'K' {
+            extra.target = Some(until_nul(body).to_vec());
+        } else if flag == b'x' {
+            read_pax(body, &mut extra)?;
+        } else if flag != b'g' {
+            entries.push(entry(header, flag, extra, start, size));
+            extra = Extra::none();
+        }
+        // The data is filled up to a whole block. The last one's filling may be missing.
+        at = start + size + (BLOCK - size % BLOCK) % BLOCK;
+    }
+    Ok(entries)
+}
+
+fn entry(header: &[u8], flag: u8, extra: Extra, start: usize, size: usize) -> Entry
+    requires { length header.now ≡ 512 }
+{
+    let Extra { name, target, size: _, sparse } = extra;
+    let name = match name {
+        Some(name) => name,
+        None => short_name(header),
+    };
+    let target = match target {
+        Some(target) => target,
+        None => until_nul(&header[157..257]).to_vec(),
+    };
+    let ends_in_slash = name.len() > 0 && name[name.len() - 1] == b'/';
+    let kind = if sparse {
+        Kind::Unknown
+    } else if flag == b'0' || flag == 0 || flag == b'7' {
+        if ends_in_slash { Kind::Folder } else { Kind::File }
+    } else if flag == b'1' {
+        Kind::Hardlink
+    } else if flag == b'2' {
+        Kind::Symlink
+    } else if flag == b'3' || flag == b'4' || flag == b'6' {
+        Kind::Special
+    } else if flag == b'5' {
+        Kind::Folder
+    } else {
+        Kind::Unknown
+    };
+    let executable = match number(&header[100..108]) {
+        Ok(mode) => mode & 0o100 != 0,
+        Err(_) => false,
+    };
+    Entry {
+        name,
+        kind,
+        target,
+        start,
+        packed: size,
+        size: size as u64,
+        packing: Packing::Stored,
+        crc: None,
+        executable,
+    }
+}
+
+/// The name in the header itself. Only a ustar header has a first half (`prefix`).
+fn short_name(header: &[u8]) -> Vec<u8>
+    requires { length header.now ≡ 512 }
+{
+    let last = until_nul(&header[0..100]);
+    let prefix = until_nul(&header[345..500]);
+    if prefix.len() == 0 || !has_at(header, 257, b"ustar\0") {
+        return last.to_vec();
+    }
+    let mut name = prefix.to_vec();
+    name.push(b'/');
+    name.extend_from_slice(last);
+    name
+}
+
+fn is_blank(header: &[u8]) -> bool {
+    for &b in header {
+        if b != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// The header's sum counts its own eight bytes as spaces.
+fn has_right_sum(header: &[u8]) -> bool
+    requires { length header.now ≡ 512 }
+{
+    let mut sum = 0u32;
+    for &b in &header[..148] {
+        sum = sum.wrapping_add(b as u32);
+    }
+    for &b in &header[156..] {
+        sum = sum.wrapping_add(b as u32);
+    }
+    match number(&header[148..156]) {
+        Ok(said) => said == sum.wrapping_add(256) as u64,
+        Err(_) => false,
+    }
+}
+
+/// A number in octal, or in base 256 if its first bit is set. A negative or a huge one is refused.
+fn number(field: &[u8]) -> Result<u64, Damage> {
+    let mut value = 0u64;
+    if field.len() > 0 && field[0] >= 0x80 {
+        if field[0] != 0x80 {
+            return Err(Damage::BadNumber);
+        }
+        for &b in &field[1..] {
+            value = match value.checked_mul(256) {
+                Some(value) => value | b as u64,
+                None => return Err(Damage::BadNumber),
+            };
+        }
+        return Ok(value);
+    }
+    let mut began = false;
+    for &b in field {
+        if b == b' ' && !began {
+            continue;
+        }
+        if b == b' ' || b == 0 {
+            break;
+        }
+        if b < b'0' || b > b'7' {
+            return Err(Damage::BadNumber);
+        }
+        began = true;
+        value = match value.checked_mul(8) {
+            Some(value) => value | (b - b'0') as u64,
+            None => return Err(Damage::BadNumber),
+        };
+    }
+    Ok(value)
+}
+
+/// Reads pax's records, each `LENGTH KEY=VALUE\n`, where the length counts the whole record.
+fn read_pax(body: &[u8], extra: &mut Extra) -> Result<(), Damage> {
+    let mut rest = body;
+    while rest.len() > 0 {
+        let (length, digits) = decimal(rest)?;
+        // The least record is a digit, a space, a key, '=' and the end of the line.
+        if length > rest.len() || length < digits + 3 || rest[digits] != b' ' || rest[length - 1] != b'\n' {
+            return Err(Damage::BadHeader);
+        }
+        let record = &rest[digits + 1..length - 1];
+        let mut key = 0;
+        for &b in record {
+            if b == b'=' {
+                break;
+            }
+            key += 1;
+        }
+        if key >= record.len() {
+            return Err(Damage::BadHeader);
+        }
+        let value = &record[key + 1..];
+        let key = &record[..key];
+        if key == b"path" {
+            extra.name = Some(value.to_vec());
+        } else if key == b"linkpath" {
+            extra.target = Some(value.to_vec());
+        } else if key == b"size" {
+            let (size, digits) = decimal(value)?;
+            if digits != value.len() {
+                return Err(Damage::BadNumber);
+            }
+            extra.size = Some(size as u64);
+        } else if key.starts_with(b"GNU.sparse.") {
+            extra.sparse = true;
+        }
+        rest = &rest[length..];
+    }
+    Ok(())
+}
+
+/// The decimal number that `text` starts with, and how many digits it has, which is at least one.
+fn decimal(text: &[u8]) -> Result<(usize, usize), Damage>
+    ensures { (it : _) → result ≡ Ok it → (0 < it.1) × (it.1 ≤ length text.now) }
+{
+    let mut value = 0usize;
+    let mut digits = 0;
+    for &b in text {
+        if b < b'0' || b > b'9' {
+            break;
+        }
+        let Some(tens) = value.checked_mul(10) else {
+            return Err(Damage::BadNumber);
+        };
+        let Some(next) = tens.checked_add((b - b'0') as usize) else {
+            return Err(Damage::BadNumber);
+        };
+        value = next;
+        digits += 1;
+    }
+    if digits == 0 {
+        return Err(Damage::BadNumber);
+    }
+    Ok((value, digits))
+}
