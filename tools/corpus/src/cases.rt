@@ -1,0 +1,223 @@
+//! The attacks. Each is an archive, and what Clamp has to say about it.
+
+use crate::pack::{Zipped, crc32, end, file, gzip, pax, stored, symlink, tar_entry, tar_raw, zeros, zip};
+
+pub struct Case {
+    pub file: &'static str,
+    /// What it tries, and where that was seen.
+    pub about: &'static str,
+    pub options: &'static [&'static str],
+    pub status: i32,
+    /// The `code` of each JSON line that has one, in their order.
+    pub codes: &'static [&'static str],
+    pub data: Vec<u8>,
+}
+
+const TEXT: &[u8] = b"pwned\n";
+
+fn tar(build: fn(&mut Vec<u8>)) -> Vec<u8> {
+    let mut out = Vec::new();
+    build(&mut out);
+    end(out)
+}
+
+fn one(name: &str) -> Vec<u8> {
+    zip(&[Zipped::new("ok.txt", b"ok\n"), Zipped::new(name, TEXT)])
+}
+
+fn link_zip(name: &str, target: &str) -> Zipped {
+    let mut entry = Zipped::new(name, target.as_bytes());
+    entry.mode = 0o120777;
+    entry
+}
+
+fn changed(change: fn(&mut Zipped)) -> Vec<u8> {
+    let mut entry = Zipped::new("a.txt", TEXT);
+    change(&mut entry);
+    zip(&[entry])
+}
+
+/// The folders and links of CVE-2025-4517, in small: links that only lead outside once they are followed.
+fn climbing_links(out: &mut Vec<u8>) {
+    tar_entry(out, "d/", b'5', "", b"");
+    symlink(out, "a", "d");
+    symlink(out, "d/b", "../a/../..");
+    file(out, "d/b/outside.txt", TEXT);
+}
+
+pub fn all() -> Vec<Case> {
+    let mut cases = Vec::new();
+    let mut add = |file: &'static str,
+                   about: &'static str,
+                   options: &'static [&'static str],
+                   status: i32,
+                   codes: &'static [&'static str],
+                   data: Vec<u8>| cases.push(Case { file, about, options, status, codes, data });
+    let inside: &'static [&'static str] = &["--links=inside"];
+
+    // G1: names
+    add("zip-slip.zip", "`..` in a name (Zip Slip, CVE-2018-1002200)", &[], 2, &["leaves-folder"], one("../../outside.txt"));
+    add("zip-slip.tar", "`..` in a name, in a tar", &[], 2, &["leaves-folder"], tar(|t| file(t, "../../outside.txt", TEXT)));
+    add("dot-dot-inside.tar", "`..` after a folder", &[], 2, &["leaves-folder"], tar(|t| file(t, "a/../../../outside.txt", TEXT)));
+    add("absolute.tar", "absolute path", &[], 2, &["absolute-path"], tar(|t| file(t, "/tmp/clamp-pwned.txt", TEXT)));
+    add("absolute-slashes.zip", "absolute path with two slashes", &[], 2, &["absolute-path"], one("//tmp/clamp-pwned.txt"));
+    add("windows-drive.zip", "drive letter", &[], 2, &["colon"], one("C:clamp-pwned.txt"));
+    add("windows-share.zip", "path to a share", &[], 2, &["backslash"], one("\\\\server\\share\\pwned.txt"));
+    add("backslash.zip", "`..\\`, which only Windows reads as a path", &[], 2, &["backslash"], one("..\\..\\outside.txt"));
+    add("winrar-stream.zip", "path in a stream's name (CVE-2025-8088)", &[], 2, &["backslash"], one("cv.txt:..\\..\\outside.txt"));
+    add("nul-byte.zip", "NUL in a name, where C ends it", &[], 2, &["nul-byte"], one("a.txt\0.exe"));
+    add("pax-path.tar", "pax header that swaps the name", &[], 2, &["leaves-folder"], tar(|t| {
+        pax(t, "path", "../../outside.txt");
+        file(t, "ok.txt", TEXT);
+    }));
+    add("gnu-long-name.tar", "GNU long name that swaps the name", &[], 2, &["leaves-folder"], tar(|t| {
+        tar_entry(t, "././@LongLink", b'L', "", b"../../outside.txt\0");
+        file(t, "ok.txt", TEXT);
+    }));
+    add("two-names.zip", "one name in the list, another at the data", &[], 1, &["damaged"], changed(|e| {
+        e.local_name = b"../x.".to_vec();
+    }));
+
+    // G2: sizes
+    add("ratio-bomb.zip", "one entry of 2.6 MB in 2.5 KB", &[], 2, &["max-ratio"], {
+        let data = vec![0; 1 + 258 * 10_000];
+        let mut entry = Zipped::deflated("zeros", zeros(10_000), &data);
+        entry.crc = crc32(&data);
+        zip(&[entry])
+    });
+    add("ratio-bomb.gz", "the same as a gzip", &[], 2, &["max-ratio"], gzip(&zeros(10_000), &vec![0; 1 + 258 * 10_000]));
+    add("size-bomb.zip", "more than --max-size in all", &["--max-size=100k", "--max-ratio=5000"], 2, &["max-size", "max-size"], {
+        let data = vec![0; 1 + 258 * 200];
+        let entry = Zipped::deflated("a", zeros(200), &data);
+        let mut other = entry.clone();
+        other.name = b"b".to_vec();
+        other.local_name = b"b".to_vec();
+        zip(&[entry, other])
+    });
+    add("overlap-bomb.zip", "entries that share their data (Fifield's zip bomb)", &[], 2, &["damaged"], {
+        let mut entries = vec![Zipped::new("a", &[b'x'; 4096])];
+        for _ in 0..50 {
+            let mut entry = entries[0].clone();
+            entry.overlaps = true;
+            entries.push(entry);
+        }
+        zip(&entries)
+    });
+    add("size-lie.zip", "unpacks to more than it says", &[], 2, &["wrong-size"], {
+        let mut entry = Zipped::deflated("a", stored(&[b'x'; 5000]), &[b'x'; 5000]);
+        entry.size = 5;
+        zip(&[entry])
+    });
+    add("many-files.tar", "more entries than --max-files", &["--max-files=10"], 2, &["max-files", "max-files"], tar(|t| {
+        for i in 0..20 {
+            file(t, &format!("f{}", i), b"");
+        }
+    }));
+
+    // G3: broken archives
+    add("tar-negative-size.tar", "negative size", &[], 1, &["damaged"], tar(|t| tar_raw(t, "a", b'0', "", &[255; 12], TEXT)));
+    add("tar-huge-size.tar", "size of 2^88 bytes", &[], 1, &["damaged"], tar(|t| {
+        tar_raw(t, "a", b'0', "", &[128, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255], TEXT)
+    }));
+    add("tar-size-past-end.tar", "size past the end of the file", &[], 1, &["damaged"], tar(|t| {
+        tar_raw(t, "a", b'0', "", b"77777777777\0", TEXT)
+    }));
+    add("tar-pax-huge-size.tar", "pax size that overflows", &[], 1, &["damaged"], tar(|t| {
+        pax(t, "size", "99999999999999999999999999");
+        file(t, "a", TEXT);
+    }));
+    add("tarmageddon.tar", "hides a tar behind a pax size (CVE-2025-62518)", &[], 0, &[], tar(|t| {
+        // A reader that believes the plain header's 0 goes on inside the data, and finds another entry.
+        let mut hidden = Vec::new();
+        file(&mut hidden, "hidden.txt", TEXT);
+        pax(t, "size", &hidden.len().to_string());
+        tar_raw(t, "inner.tar", b'0', "", b"00000000000\0", &hidden);
+        file(t, "last.txt", b"ok\n");
+    }));
+    add("zip64-lie.zip", "zip64 size of 2^63 bytes", &[], 2, &["max-size", "max-size"], changed(|e| {
+        e.zip64 = true;
+        e.size = 1 << 63;
+    }));
+    add("truncated.zip", "cut off", &[], 1, &["damaged"], {
+        let mut data = one("b.txt");
+        data.truncate(data.len() - 30);
+        data
+    });
+    add("truncated.tar", "cut off within a file", &[], 1, &["damaged"], {
+        let mut data = tar(|t| file(t, "a", &[b'x'; 2000]));
+        data.truncate(1300);
+        data
+    });
+    add("truncated.tar.gz", "cut off within the packed data", &[], 1, &["damaged"], {
+        let data = tar(|t| file(t, "a", TEXT));
+        let mut packed = gzip(&stored(&data), &data);
+        packed.truncate(packed.len() / 2);
+        packed
+    });
+    add("bad-deflate.zip", "packed data that is no DEFLATE", &[], 2, &["damaged"], changed(|e| {
+        e.method = 8;
+        e.packed = vec![255; 6];
+    }));
+    add("bad-crc.zip", "data that isn't what was packed", &[], 2, &["damaged"], changed(|e| e.crc ^= 1));
+
+    // G4: links and devices
+    add("symlink-write-through.tar", "link to the outside, then a file through it", &[], 2, &["link-target"], tar(|t| {
+        symlink(t, "x", "../..");
+        file(t, "x/outside.txt", TEXT);
+    }));
+    add("symlink-write-through.zip", "the same in a zip (CVE-2025-11001)", inside, 2, &["link-target"],
+        zip(&[link_zip("x", "../.."), Zipped::new("x/outside.txt", TEXT)]));
+    add("symlink-chain.tar", "links that lead outside together (as CVE-2025-4517)", inside, 2, &["link-target"], tar(climbing_links));
+    add("symlink-inside-write-through.tar", "file through a link that stays inside", inside, 2, &["name-clash"], tar(|t| {
+        symlink(t, "x", "y");
+        file(t, "x/a.txt", TEXT);
+    }));
+    add("symlink-refused.tar", "harmless link, without --links=inside", &[], 2, &["link"], tar(|t| symlink(t, "x", "ok.txt")));
+    add("hardlink-passwd.tar", "hard link to a file of the system", inside, 2, &["link-target"], tar(|t| {
+        tar_entry(t, "x", b'1', "/etc/passwd", b"")
+    }));
+    add("hardlink-outside.tar", "hard link to a file next to the folder", inside, 2, &["link-target"], tar(|t| {
+        tar_entry(t, "x", b'1', "../../outside.txt", b"")
+    }));
+    add("hardlink-to-symlink.tar", "hard link to a link of the same archive", inside, 2, &["link-to-nothing"], tar(|t| {
+        symlink(t, "x", "y");
+        tar_entry(t, "z", b'1', "x", b"")
+    }));
+    add("device.tar", "device file and pipe", inside, 2, &["special-file", "special-file"], tar(|t| {
+        tar_entry(t, "sda", b'4', "", b"");
+        tar_entry(t, "pipe", b'6', "", b"");
+    }));
+
+    // G5: names that a system changes
+    add("windows-devices.zip", "device names, also with an ending", &[], 2, &["windows-device", "windows-device", "windows-device"],
+        zip(&[Zipped::new("CON", TEXT), Zipped::new("a/nul.txt", TEXT), Zipped::new("Com1.tar.gz", TEXT)]));
+    add("trailing-dot.zip", "`..` with a space or a dot after it", &[], 2, &["trailing-space", "trailing-dot"],
+        zip(&[Zipped::new(".. /outside.txt", TEXT), Zipped::new("a./b", TEXT)]));
+    add("case-clash.tar", "link and folder that differ by case (as CVE-2021-21300)", inside, 2, &["name-clash"], tar(|t| {
+        symlink(t, "A", "b");
+        file(t, "a/post-checkout", TEXT);
+    }));
+    add("unicode-clash.zip", "one name in two Unicode forms", &[], 2, &["name-clash"],
+        zip(&[Zipped::new("caf\u{e9}", TEXT), Zipped::new("cafe\u{301}", TEXT)]));
+    add("sharp-s-clash.tar", "`\u{df}` and `ss` (CVE-2026-23950)", &[], 2, &["name-clash"], tar(|t| {
+        file(t, "stra\u{df}e", TEXT);
+        file(t, "STRASSE", TEXT);
+    }));
+    add("ligature-clash.zip", "`\u{fb01}` and `fi`", &[], 2, &["name-clash"],
+        zip(&[Zipped::new("con\u{fb01}g", TEXT), Zipped::new("config", TEXT)]));
+    add("same-name-twice.zip", "second file that replaces the first", &[], 2, &["name-clash"],
+        zip(&[Zipped::new("a.txt", b"ok\n"), Zipped::new("a.txt", TEXT)]));
+
+    // Not supported, and said so
+    add("encrypted.zip", "encrypted entry", &[], 2, &["encrypted"], changed(|e| e.flags |= 1));
+    add("lzma.zip", "packing that Clamp doesn't read", &[], 2, &["unknown-packing"], changed(|e| e.method = 14));
+
+    // Nothing wrong with these
+    add("escape-codes.zip", "terminal codes in a name", &[], 0, &[], one("\u{1b}[2J\u{202e}txt.exe"));
+    add("good-links.tar", "links that stay inside", inside, 0, &[], tar(|t| {
+        file(t, "a/b.txt", b"ok\n");
+        symlink(t, "a/c", "../a/b.txt");
+        tar_entry(t, "d", b'1', "a/b.txt", b"");
+    }));
+    cases
+}

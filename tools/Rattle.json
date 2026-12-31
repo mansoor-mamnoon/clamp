@@ -1,0 +1,8 @@
+{
+  "name": "tools",
+  "version": "0.1.0",
+  "crates": {
+    "corpus": {"path": "corpus", "deps": ["std"]},
+    "unicode_tables": {"path": "unicode", "deps": ["std"]}
+  }
+}
