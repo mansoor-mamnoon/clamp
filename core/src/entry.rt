@@ -1,0 +1,61 @@
+//! What the zip and the tar reader say of an archive.
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    File,
+    Folder,
+    Symlink,
+    Hardlink,
+    /// A device, a pipe or a socket.
+    Special,
+    /// A tar extension that Clamp doesn't read, such as a sparse file.
+    Unknown,
+}
+
+/// How an entry's bytes are packed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Packing {
+    Stored,
+    Deflated,
+    Encrypted,
+    Unknown,
+}
+
+/// One entry, as the archive describes it. Nothing here can be trusted: `name` may be `../../.bashrc`, and `size` a lie.
+#[derive(Drop)]
+pub struct Entry {
+    pub name: Vec<u8>,
+    pub kind: Kind,
+    /// Where a tar's link points. A zip keeps that in the entry's data.
+    pub target: Vec<u8>,
+    /// Where its packed bytes are in the archive.
+    pub start: usize,
+    pub packed: usize,
+    /// How many bytes it says that it unpacks to.
+    pub size: u64,
+    pub packing: Packing,
+    /// Only a zip has one.
+    pub crc: Option<u32>,
+    pub executable: bool,
+}
+
+/// Why an archive can't be read. Clamp then writes nothing of it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Damage {
+    /// It ends in the middle of something.
+    Truncated,
+    /// Neither a zip, a tar nor a gzip.
+    UnknownFormat,
+    BadHeader,
+    BadNumber,
+    BadChecksum,
+    BadData,
+    /// The two headers that a zip has of each entry disagree.
+    HeadersDiffer,
+    /// Entries share their packed bytes, as in a zip bomb.
+    Overlap,
+    /// It unpacks to more than was allowed.
+    TooLarge,
+    /// It is split over several files.
+    Split,
+}
