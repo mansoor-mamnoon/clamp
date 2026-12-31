@@ -1,0 +1,267 @@
+#![dialect(Rust)]
+//! Tries Clamp on real archives, and on broken ones.
+//!
+//!     trial same CLAMP FILE...               extracts each with Clamp and with bsdtar, and compares the files
+//!     trial fuzz CLAMP FOLDER SECONDS SEED   changes bytes in the archives of FOLDER, and looks for a crash
+//!     trial time CLAMP FILE...               the median time of ten runs of Clamp, bsdtar, and unzip or GNU tar
+
+use std::collections::BTreeMap;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
+
+fn hash(data: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in data {
+        h = (h ^ *b as u64).wrapping_mul(0x100_0000_01b3);
+    }
+    h
+}
+
+/// What is below `folder`: for each path, what it is and what is in it.
+fn walk(folder: &Path, prefix: &str, out: &mut BTreeMap<String, String>) {
+    for entry in fs::read_dir(folder).unwrap() {
+        let entry = entry.unwrap();
+        let name = format!("{}{}", prefix, entry.file_name().to_string_lossy());
+        let path = entry.path();
+        let kind = fs::symlink_metadata(&path).unwrap().file_type();
+        if kind.is_symlink() {
+            out.insert(name, format!("link to {}", fs::read_link(&path).unwrap().display()));
+        } else if kind.is_dir() {
+            walk(&path, &format!("{}/", name), out);
+            out.insert(name, "folder".to_string());
+        } else {
+            let data = fs::read(&path).unwrap();
+            out.insert(name, format!("{} bytes, {:x}", data.len(), hash(&data)));
+        }
+    }
+}
+
+fn area(name: &str) -> PathBuf {
+    env::temp_dir().join(format!("clamp-trial-{}-{}", std::process::id(), name))
+}
+
+fn same(clamp: &str, files: &[String]) -> bool {
+    let mut all_same = true;
+    for file in files {
+        let (ours, theirs) = (area("ours"), area("theirs"));
+        fs::create_dir_all(&theirs).unwrap();
+        let output = Command::new(clamp)
+            .args(["x", file.as_str(), "--links=inside", "--max-size=4g", "-C"]).arg(&ours).output().unwrap();
+        let status = Command::new("bsdtar").args(["-xf", file.as_str(), "-C"]).arg(&theirs).status().unwrap();
+        let (mut left, mut right) = (BTreeMap::new(), BTreeMap::new());
+        walk(&ours, "", &mut left);
+        walk(&theirs, "", &mut right);
+        let mut wrong = 0;
+        let mut only_theirs = 0;
+        for (name, value) in &right {
+            match left.get(name) {
+                Some(found) => if found != value {
+                    wrong += 1;
+                    println!("     {}: {} and not {}", name, found, value);
+                },
+                None => only_theirs += 1,
+            }
+        }
+        for name in left.keys() {
+            if !right.contains_key(name) {
+                wrong += 1;
+                println!("     {}: only from clamp", name);
+            }
+        }
+        let text = String::from_utf8_lossy(&output.stdout).to_string();
+        let refused = text.lines().filter(|line| line.starts_with("refused")).count();
+        // What Clamp refuses is missing, and so are folders that only had such files.
+        let is_same = wrong == 0 && status.success() && (only_theirs == 0 || refused > 0);
+        println!("{} {}: {} paths, {} differ, {} only from bsdtar, {} refused",
+            if is_same { "same" } else { "FAIL" }, file, right.len(), wrong, only_theirs, refused);
+        for line in text.lines().filter(|line| line.starts_with("refused")).take(3) {
+            println!("     {}", line);
+        }
+        if !output.stderr.is_empty() {
+            println!("     {}", String::from_utf8_lossy(&output.stderr).trim());
+        }
+        all_same = all_same && is_same;
+        let _ = fs::remove_dir_all(&ours);
+        let _ = fs::remove_dir_all(&theirs);
+    }
+    all_same
+}
+
+/// xorshift64*. The same seed tries the same archives.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 16
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+}
+
+fn change(data: &mut Vec<u8>, other: &[u8], random: &mut Random) {
+    for _ in 0..1 + random.below(6) {
+        if data.is_empty() {
+            return;
+        }
+        let at = random.below(data.len());
+        match random.below(7) {
+            0 => data[at] = random.next() as u8,
+            1 => data[at] ^= 1 << random.below(8) as u32,
+            2 => data.truncate(at),
+            // Numbers that are at the edge of something, four bytes at once.
+            3 => {
+                let edge = [0u32, 1, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff, 0xffff_fffe, 512, 65535][random.below(8)];
+                for i in 0..4 {
+                    if at + i < data.len() {
+                        data[at + i] = (edge >> (8 * i as u32)) as u8;
+                    }
+                }
+            }
+            4 => {
+                let end = (at + 1 + random.below(600)).min(data.len());
+                let part = data[at..end].to_vec();
+                let to = random.below(data.len());
+                for i in 0..part.len() {
+                    data.insert(to + i, part[i]);
+                }
+            }
+            5 => {
+                let end = (at + 1 + random.below(600)).min(data.len());
+                data.drain(at..end);
+            }
+            _ => if !other.is_empty() {
+                let from = random.below(other.len());
+                for i in 0..random.below(64) {
+                    if at + i < data.len() && from + i < other.len() {
+                        data[at + i] = other[from + i];
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// A tar's header has a sum, and nearly no change would get past it. So this makes the sums right again.
+fn mend(data: &mut [u8]) {
+    let mut at = 0;
+    while at + 512 <= data.len() {
+        if &data[at + 257..at + 262] == b"ustar" {
+            let mut sum = 8 * 32u32;
+            for i in 0..512 {
+                if i < 148 || i >= 156 {
+                    sum += data[at + i] as u32;
+                }
+            }
+            let text = format!("{:06o}\0 ", sum);
+            for i in 0..8 {
+                data[at + 148 + i] = text.as_bytes()[i];
+            }
+        }
+        at += 512;
+    }
+}
+
+fn fuzz(clamp: &str, folder: &str, seconds: u64, seed: u64) -> bool {
+    let mut seeds = Vec::new();
+    let mut paths: Vec<PathBuf> = fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()).collect();
+    paths.sort();
+    for path in paths {
+        seeds.push(fs::read(&path).unwrap());
+    }
+    let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let area = area("fuzz");
+    let target = area.join("a").join("target");
+    let file = area.join("archive");
+    fs::create_dir_all(&area.join("a")).unwrap();
+    let start = Instant::now();
+    let mut runs = 0u64;
+    let mut statuses = [0u64; 3];
+    while start.elapsed() < Duration::from_secs(seconds) {
+        let mut data = seeds[random.below(seeds.len())].clone();
+        let other = seeds[random.below(seeds.len())].clone();
+        change(&mut data, &other, &mut random);
+        mend(&mut data);
+        fs::write(&file, &data).unwrap();
+        let status = Command::new(clamp)
+            .args(["x", "--links=inside", "--max-size=1m", "-C"]).arg(&target).arg(&file)
+            .stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
+        runs += 1;
+        let mut names = Vec::new();
+        for folder in [&area, &area.join("a")] {
+            for entry in fs::read_dir(folder).unwrap() {
+                names.push(entry.unwrap().file_name().to_string_lossy().to_string());
+            }
+        }
+        names.retain(|name| name != "a" && name != "archive" && name != "target");
+        match status.code() {
+            Some(code) if 0 <= code && code <= 2 && names.is_empty() => statuses[code as usize] += 1,
+            other => {
+                let kept = format!("crash-{}-{}", seed, runs);
+                fs::write(&kept, &data).unwrap();
+                println!("FAIL run {}: status {:?}, outside of the target: {:?}. Kept as {}", runs, other, names, kept);
+                return false;
+            }
+        }
+        let _ = fs::remove_dir_all(&target);
+    }
+    let _ = fs::remove_dir_all(&area);
+    println!("{} archives from seed {} in {} s, no crash: {} extracted, {} damaged, {} with refusals",
+        runs, seed, seconds, statuses[0], statuses[1], statuses[2]);
+    true
+}
+
+fn time(clamp: &str, files: &[String]) {
+    println!("| Archive | clamp | bsdtar | unzip or GNU tar |\n| :- | -: | -: | -: |");
+    for file in files {
+        let target = area("time");
+        let mut medians = Vec::new();
+        for tool in 0..3 {
+            let mut times = Vec::new();
+            for _ in 0..10 {
+                fs::create_dir_all(&target).unwrap();
+                let mut command = match tool {
+                    0 => Command::new(clamp),
+                    1 => Command::new("bsdtar"),
+                    _ => Command::new(if file.ends_with(".zip") { "unzip" } else { "tar" }),
+                };
+                match tool {
+                    0 => command.args(["x", file.as_str(), "--links=inside", "--max-size=4g", "-C"]).arg(&target),
+                    2 if file.ends_with(".zip") => command.args(["-q", file.as_str(), "-d"]).arg(&target),
+                    _ => command.args(["-xf", file.as_str(), "-C"]).arg(&target),
+                };
+                let start = Instant::now();
+                let _ = command.stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
+                times.push(start.elapsed().as_millis() as u64);
+                let _ = fs::remove_dir_all(&target);
+            }
+            times.sort();
+            medians.push((times[4] + times[5]) / 2);
+        }
+        let name = Path::new(file).file_name().unwrap().to_string_lossy().to_string();
+        println!("| {} | {} ms | {} ms | {} ms |", name, medians[0], medians[1], medians[2]);
+    }
+}
+
+fn main() -> ExitCode {
+    let arguments: Vec<String> = env::args().skip(1).collect();
+    let is_good = if arguments.len() >= 3 && arguments[0] == "same" {
+        same(&arguments[1], &arguments[2..])
+    } else if arguments.len() == 5 && arguments[0] == "fuzz" {
+        fuzz(&arguments[1], &arguments[2], arguments[3].parse().unwrap(), arguments[4].parse().unwrap())
+    } else if arguments.len() >= 3 && arguments[0] == "time" {
+        time(&arguments[1], &arguments[2..]);
+        true
+    } else {
+        eprintln!("usage: trial same CLAMP FILE... | fuzz CLAMP FOLDER SECONDS SEED | time CLAMP FILE...");
+        false
+    };
+    if is_good { ExitCode::SUCCESS } else { ExitCode::from(1) }
+}
