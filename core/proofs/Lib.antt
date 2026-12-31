@@ -1,0 +1,16 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Paths
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.clamp_core.crate.proofs.Paths use add-segment, inside-of
+from Rattle.clamp_core.specs use AllSegments
+from Rattle.clamp_core.crate.needs use path-safe_path-returns-clause-inside-goal
+
+pub ruleset default_tactic = (auto, add-segment)
+
+pub path-safe_path-returns-clause-inside {𝓁} : path-safe_path-returns-clause-inside-goal {𝓁}
+path-safe_path-returns-clause-inside known path is folder =
+    let safe : AllSegments path = grind_qf only (known.add-2.ensures.value, is) in
+    inside-of folder path safe

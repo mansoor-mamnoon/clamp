@@ -1,0 +1,49 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use get_elem?, get_or, lengths
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.clamp_core.specs use
+    AllSegments, IsInside, IsSegment, is_name, step, walk
+
+pub add-segment : (path : List (List ℕ)) (name : List ℕ)
+    → AllSegments path → IsSegment name → AllSegments (path ++ [ name ])
+add-segment [] name _ good = (good, tt)
+add-segment (x ∷ path) name safe good = (safe.0, add-segment path name safe.1 good)
+
+-- `is_name` tells the truth.
+same-name : (one other : List ℕ) → is_name one other ≡ true → one ≡ other
+same-name [] [] _ = refl
+same-name [] (_ ∷ _) wrong = absurd grind
+same-name (_ ∷ _) [] wrong = absurd grind
+same-name (x ∷ one) (y ∷ other) same =
+    let heads : x ≡ y = grind in
+    let tests : is_name one other ≡ true = grind in
+    let tails : one ≡ other = same-name one other tests in
+    grind
+
+other-name : (one other : List ℕ) → one ≢ other → is_name one other ≡ false
+other-name one other apart = go (is_name one other) refl
+  where
+    go : (test : Bool) → is_name one other ≡ test → is_name one other ≡ false
+    go true same = absurd (apart (same-name one other same))
+    go false differs = differs
+
+-- A safe name always leads down.
+step-down : (place : List (List ℕ)) (name : List ℕ) → IsSegment name → step place name ≡ name ∷ place
+step-down place name good =
+    let here : is_name name [ 46 ] ≡ false = other-name name [ 46 ] good.not_dot in
+    let up : is_name name [ 46, 46 ] ≡ false = other-name name [ 46, 46 ] good.not_dot_dot in
+    rw (here, up) refl
+
+-- [G1] So a walk along safe names never leaves the folder that it starts in.
+pub inside-of : (folder path : List (List ℕ)) → AllSegments path → IsInside folder (walk folder path)
+inside-of folder [] _ = ([], refl)
+inside-of folder (name ∷ rest) safe =
+    let deeper : IsInside (name ∷ folder) (walk (name ∷ folder) rest) = inside-of (name ∷ folder) rest safe.1 in
+    (deeper.0 ++ [ name ],
+      ap (λ place. walk place rest) (step-down folder name safe.0)
+        ∙ deeper.1 ∙ sym (append_assoc deeper.0 [ name ] folder))
