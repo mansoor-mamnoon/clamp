@@ -1,0 +1,70 @@
+//! From an entry to its bytes, never more of them than was allowed.
+
+use crate::budget::most_bytes;
+use crate::bytes::part;
+use crate::crc::Crc;
+use crate::entry::{Damage, Entry, Packing};
+use crate::why::Why;
+
+/// An entry's bytes: a part of the archive, or unpacked ones.
+#[derive(Drop)]
+pub enum Content<'a> {
+    Stored(&'a [u8]),
+    Unpacked(Vec<u8>),
+}
+
+impl<'a> Content<'a> {
+    pub fn bytes(&self) -> &[u8]
+        ensures { length result.now ≡ specs.content_size self.now }
+    {
+        match self {
+            Content::Stored(bytes) => bytes,
+            Content::Unpacked(bytes) => bytes.as_slice(),
+        }
+    }
+}
+
+/// [G2] Unpacks an entry, or refuses.
+///
+/// `room` says: it never gives more bytes than are left of the budget. `ratio` says: nor more than `max_ratio` times
+/// the entry's packed size. Both hold of the bytes that it really unpacks, whatever size the archive states.
+pub fn unpack<'a>(archive: &'a [u8], entry: &Entry, crc: &Crc, max_ratio: u64, room: u64) -> Result<Content<'a>, Why>
+    ensures room { (it : _) → result ≡ Ok it → specs.content_size it ≤ room }
+    ensures ratio { (it : _) → result ≡ Ok it → specs.content_size it ≤ entry.now.packed * max_ratio }
+{
+    let Some(packed) = part(archive, entry.start, entry.packed) else {
+        return Err(Why::Damaged(Damage::Truncated));
+    };
+    match entry.packing {
+        Packing::Encrypted => return Err(Why::Encrypted),
+        Packing::Unknown => return Err(Why::UnknownPacking),
+        _ => (),
+    }
+    if entry.size > room {
+        return Err(Why::OverLimit);
+    }
+    if entry.size > most_bytes(entry.packed as u64, max_ratio, room) {
+        return Err(Why::OverRatio);
+    }
+    let size = entry.size as usize;
+    let content = if entry.packing == Packing::Stored {
+        if entry.packed != size {
+            return Err(Why::WrongSize);
+        }
+        Content::Stored(packed)
+    } else {
+        let mut out = Vec::zeroed(size);
+        match inflate::inflate(packed, &mut out) {
+            Ok((wrote, _)) if wrote == size => (),
+            Ok(_) | Err(common::Error::TooSmall) => return Err(Why::WrongSize),
+            Err(common::Error::Invalid) => return Err(Why::Damaged(Damage::BadData)),
+        }
+        Content::Unpacked(out)
+    };
+    if let Some(sum) = entry.crc {
+        if crc.sum(content.bytes()) != sum {
+            return Err(Why::Damaged(Damage::BadChecksum));
+        }
+    }
+    Ok(content)
+}
