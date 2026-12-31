@@ -6,8 +6,10 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.clamp_core.crate.given use
     bytes-until_nul-given, crc-impl-Crc-new-given, crc-impl-Crc-sum-given, tar-decimal-given, tar-read-given,
     tar-read_pax-given, gzip-read-given, gzip-after_nul-given, zip-find_end-given, zip-find_wide-given, zip-read-given,
+    links-resolve-given, fold-is_ascii-given, fold-lower-given, fold-is_mark-given, fold-add_folded-given,
+    fold-sort_marks-given,
     path-check_bytes-given, path-ends_device-given, path-last_byte-given, path-names_device-given, path-safe_path-given
-from Rattle.clamp_core.specs use All, AllSegments, IsNameByte, ends_device, last, last_from, names_device
+from Rattle.clamp_core.specs use All, AllSegments, IsNameByte, ends_device, is_ascii, last, last_from, lower, names_device
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
@@ -88,3 +90,31 @@ zip-find_wide = record { loop-rest = λ _. ⊤; loop-rest-measure = λ now. leng
 
 abbrev pub zip-read {𝓁} : zip-read-given {𝓁, _}
 zip-read = record { loop-at = λ _. ⊤; loop-at-measure = λ now. now.directory.end - now.at; }
+
+abbrev pub links-resolve {𝓁} : links-resolve-given {𝓁, _}
+links-resolve = record {
+  loop-b = λ now. AllSegments now.found.down × (now.found.ups ≤ now.depth - 1);
+}
+
+abbrev pub fold-is_ascii {𝓁} : fold-is_ascii-given {𝓁, _}
+fold-is_ascii = record { loop-b = λ now. is_ascii now.b-iterator ≡ is_ascii now.name.now; }
+
+abbrev pub fold-lower {𝓁} : fold-lower-given {𝓁, _}
+fold-lower = record { loop-b = λ now. now.low ++ lower now.b-iterator ≡ lower now.name.now; }
+
+abbrev pub fold-is_mark {𝓁} : fold-is_mark-given {𝓁, _}
+fold-is_mark = record { loop-rest = λ _. ⊤; loop-rest-measure = λ now. length now.rest; }
+
+abbrev pub fold-add_folded {𝓁} : fold-add_folded-given {𝓁, _}
+fold-add_folded = record {
+  loop-low = λ now. (now.low ≤ now.high) × (now.high < 2 ^ 60);
+  loop-low-measure = λ now. now.high - now.low;
+  loop-i = λ _. ⊤;
+}
+
+abbrev pub fold-sort_marks {𝓁} : fold-sort_marks-given {𝓁, _}
+fold-sort_marks = record {
+  loop-i = λ now. length now.found.old ≡ now.len;
+  loop-at = λ now. (length now.found.old ≡ now.len) × (now.at ≤ now.i) × (now.i < now.len);
+  loop-at-measure = λ now. now.at;
+}
