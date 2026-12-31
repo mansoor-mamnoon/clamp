@@ -1,0 +1,71 @@
+# Architecture
+
+![The program in src calls the rules in core, which use the vendored inflate. Only src/fs.rt makes system calls that change the disk.](docs/img/architecture.svg)
+
+Clamp has two crates of its own:
+
+- **`core`** has the rules. It is `#![total]`: the compiler wants a proof that each function ends and never panics, and it can do no input or output.
+- **`src`** is the program. It reads the archive, asks `core`, and writes.
+
+## How a rule reaches the disk
+
+The functions in [`src/fs.rt`](src/fs.rt) can't be called with just any bytes:
+
+| Type or proof | Only made by | Which proves | Wanted by |
+| :- | :- | :- | :- |
+| `SafePath`, `IsSegment` | `path::safe_path` | It stays inside the target folder, and each part is one plain name (G1, G5) | `enter`, `create`, `symlink`, `hardlink` |
+| `Paid` | `Budget::pay` | These bytes fit in what is left of `--max-size` (G2) | `write` |
+| `Target` | `links::resolve` | From the link's folder, it leads to a place inside (G4) | `symlink` |
+
+So a mistake in `extract.rt` can write the wrong file, but not one outside the folder, and not too many bytes. The proof would fail.
+
+`fs.rt` walks a path itself, one `openat` with `O_NOFOLLOW` for each folder. Files are made with `O_EXCL`, so nothing that exists is opened for writing, not even a link.
+
+## What happens to an entry
+
+![Read the headers, judge the name, unpack, pay, write. Each step can refuse.](docs/img/entry.svg)
+
+1. **Read.** `zip`, `tar` or `gzip` reads all headers. If any is damaged, Clamp stops before it writes. Zip has two headers for each entry, and they must agree.
+2. **Judge.** `judge` applies the rules for names, links and kinds. `taken` refuses an entry that would be the same file as an earlier one on a system that ignores case or Unicode form.
+3. **Unpack** into memory, with a limit that comes from the ratio and the budget. The CRC must be right.
+4. **Pay.** `Budget::pay` counts the bytes. If they don't fit, Clamp stops, and the file isn't made.
+5. **Write.** Files and folders come first, then links, so there is no link yet that a file could go through.
+
+`clamp check` does the same without the last step.
+
+## Files
+
+| File | What it does |
+| :- | :- |
+| [`core/specs/Lib.antt`](core/specs/Lib.antt) | What "inside" and "a plain name" mean. **Read this first**: the proofs are worth what these say. |
+| [`core/src/path.rt`](core/src/path.rt) | Names to paths (G1, G5) |
+| [`core/src/links.rt`](core/src/links.rt) | Targets of links (G4) |
+| [`core/src/budget.rt`](core/src/budget.rt), [`unpack.rt`](core/src/unpack.rt) | Sizes (G2) |
+| [`core/src/zip.rt`](core/src/zip.rt), [`tar.rt`](core/src/tar.rt), [`gzip.rt`](core/src/gzip.rt) | Readers (G3) |
+| [`core/src/taken.rt`](core/src/taken.rt), [`fold.rt`](core/src/fold.rt), `tables.rt` | Entries that clash (G5), with data from Unicode 17 |
+| [`core/src/judge.rt`](core/src/judge.rt), [`why.rt`](core/src/why.rt) | One verdict for each entry, and its reason |
+| [`core/proofs`](core/proofs) | Loop invariants, and proofs that the compiler doesn't find alone |
+| [`src/fs.rt`](src/fs.rt) | Every system call that touches the disk |
+| [`src/extract.rt`](src/extract.rt) | The steps above |
+| [`src/report.rt`](src/report.rt), [`guarantees.rt`](src/guarantees.rt), [`hook.rt`](src/hook.rt), [`main.rt`](src/main.rt) | Output, `clamp guarantees`, the agent hook, the command line |
+| [`tools/corpus`](tools/corpus) | Writes and runs the attack corpus. It shares no code with Clamp. |
+| [`tools/unicode`](tools/unicode) | Writes `core/src/tables.rt` |
+| [`vendor`](vendor) | The Rattle project's proved DEFLATE decoder, unchanged |
+
+## What the proofs rest on
+
+- Rattle's proof checker, compiler, logic and standard library
+- The definitions in `core/specs/Lib.antt`
+- That Linux does what `openat`, `mkdirat`, `write`, `symlinkat` and `linkat` promise
+
+What `core` is proved to do and what it isn't:
+
+- The readers are proved to be safe, not to be right. That `zip.rt` finds the entries that `unzip` finds is tested.
+- `Taken` has no contract, only a proof that it ends without a panic.
+- `extract.rt` is checked against the contracts of what it calls. That links come last has no contract.
+
+## Notes on the tools
+
+- `cargo-rattle prove` says "this package is in the Rust dialect". That is because of `tools/`. No crate of the program is.
+- In 0.1.0-preview.4, `cargo-rattle status` calls each function of `core` unproved, because it doesn't look into the parts that it splits a large crate's proof into. The proof has them all.
+- Windows and macOS builds aren't made yet.
