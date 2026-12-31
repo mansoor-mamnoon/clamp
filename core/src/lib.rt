@@ -8,5 +8,7 @@ pub mod budget;
 pub mod bytes;
 pub mod crc;
 pub mod entry;
+pub mod gzip;
 pub mod path;
 pub mod tar;
+pub mod zip;

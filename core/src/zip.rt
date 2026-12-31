@@ -1,0 +1,252 @@
+//! [G3] Reads a zip's directory, with zip64. The crate is `#![total]`, so for any bytes at all this ends, never panics,
+//! never reads outside of `data` and never overflows.
+
+use crate::bytes::{has_at, part, u16_at, u32_at, u64_at};
+use crate::entry::{Damage, Entry, Kind, Packing};
+
+const END: &[u8; 4] = b"PK\x05\x06";
+const END_64: &[u8; 4] = b"PK\x06\x06";
+const LOCATOR_64: &[u8; 4] = b"PK\x06\x07";
+const RECORD: &[u8; 4] = b"PK\x01\x02";
+const LOCAL: &[u8; 4] = b"PK\x03\x04";
+
+/// A 32-bit field with this value has its real value in the zip64 part.
+const ELSEWHERE: u64 = 0xffff_ffff;
+
+pub fn is_zip(data: &[u8]) -> bool {
+    has_at(data, 0, LOCAL) || has_at(data, 0, END) || find_end(data).is_some()
+}
+
+/// Where the directory is, and how many records it has.
+#[derive(Clone, Copy)]
+struct Directory {
+    /// What to add to each offset, if something was put before the zip.
+    base: usize,
+    start: usize,
+    end: usize,
+    count: u64,
+}
+
+pub fn read(data: &[u8]) -> Result<Vec<Entry>, Damage> {
+    let directory = find_directory(data)?;
+    let mut entries = Vec::new();
+    let mut count = 0u64;
+    let mut packed = 0usize;
+    let mut at = directory.start;
+    while at < directory.end {
+        let Some(record) = part(data, at, 46) else {
+            return Err(Damage::Truncated);
+        };
+        if !has_at(record, 0, RECORD) {
+            return Err(Damage::BadHeader);
+        }
+        let (Some(name_len), Some(extra_len), Some(comment_len)) =
+            (u16_at(record, 28), u16_at(record, 30), u16_at(record, 32))
+        else {
+            return Err(Damage::Truncated);
+        };
+        let (name_len, extra_len) = (name_len as usize, extra_len as usize);
+        let size = 46 + name_len + extra_len + comment_len as usize;
+        let Some(record) = part(data, at, size) else {
+            return Err(Damage::Truncated);
+        };
+        let name = &record[46..46 + name_len];
+        let extra = &record[46 + name_len..46 + name_len + extra_len];
+        let entry = read_record(data, directory, record, name, extra)?;
+        // No two entries may share their packed bytes. If all of them together are longer than what is before the
+        // directory, then some do.
+        packed = match packed.checked_add(entry.packed) {
+            Some(packed) if packed <= directory.start => packed,
+            _ => return Err(Damage::Overlap),
+        };
+        entries.push(entry);
+        count = count.saturating_add(1);
+        at += size;
+    }
+    if count != directory.count || at != directory.end {
+        return Err(Damage::BadHeader);
+    }
+    Ok(entries)
+}
+
+/// The end record is the last thing in the file but for a comment, whose length it says.
+fn find_end(data: &[u8]) -> Option<usize>
+    ensures { (at : _) → result ≡ Some at → at + 22 ≤ length data.now }
+{
+    let mut comment = 0;
+    while comment <= 0xffff && comment + 22 <= data.len() {
+        let at = data.len() - 22 - comment;
+        if has_at(data, at, END) && u16_at(data, at + 20) == Some(comment as u16) {
+            return Some(at);
+        }
+        comment += 1;
+    }
+    None
+}
+
+fn find_directory(data: &[u8]) -> Result<Directory, Damage>
+    ensures { (it : _) → result ≡ Ok it → it.end ≤ length data.now }
+{
+    let Some(end) = find_end(data) else {
+        return Err(Damage::Truncated);
+    };
+    let (Some(disks), Some(count), Some(size), Some(offset)) =
+        (u32_at(data, end + 4), u16_at(data, end + 10), u32_at(data, end + 12), u32_at(data, end + 16))
+    else {
+        return Err(Damage::Truncated);
+    };
+    let (mut count, mut size, mut offset) = (count as u64, size as u64, offset as u64);
+    let mut directory_end = end;
+    if count == 0xffff || size == ELSEWHERE || offset == ELSEWHERE {
+        if end >= 20 && has_at(data, end - 20, LOCATOR_64) {
+            let Some(at) = u64_at(data, end - 12) else {
+                return Err(Damage::Truncated);
+            };
+            let at = at as usize;
+            if at > end || !has_at(data, at, END_64) {
+                return Err(Damage::BadHeader);
+            }
+            let Some(record) = part(data, at, 56) else {
+                return Err(Damage::Truncated);
+            };
+            let (Some(count_64), Some(size_64), Some(offset_64)) =
+                (u64_at(record, 32), u64_at(record, 40), u64_at(record, 48))
+            else {
+                return Err(Damage::Truncated);
+            };
+            (count, size, offset) = (count_64, size_64, offset_64);
+            directory_end = at;
+        }
+    } else if disks != 0 {
+        return Err(Damage::Split);
+    }
+    let Some(start) = directory_end.checked_sub(size as usize) else {
+        return Err(Damage::BadHeader);
+    };
+    let Some(base) = start.checked_sub(offset as usize) else {
+        return Err(Damage::BadHeader);
+    };
+    Ok(Directory { base, start, end: directory_end, count })
+}
+
+fn read_record(
+    data: &[u8],
+    directory: Directory,
+    record: &[u8],
+    name: &[u8],
+    extra: &[u8],
+) -> Result<Entry, Damage> {
+    let (Some(made_by), Some(flags), Some(method), Some(crc)) =
+        (u16_at(record, 4), u16_at(record, 8), u16_at(record, 10), u32_at(record, 16))
+    else {
+        return Err(Damage::Truncated);
+    };
+    let (Some(packed), Some(size), Some(attributes), Some(offset)) =
+        (u32_at(record, 20), u32_at(record, 24), u32_at(record, 38), u32_at(record, 42))
+    else {
+        return Err(Damage::Truncated);
+    };
+    let (mut packed, mut size, mut offset) = (packed as u64, size as u64, offset as u64);
+    if packed == ELSEWHERE || size == ELSEWHERE || offset == ELSEWHERE {
+        let mut wide = find_wide(extra)?;
+        size = widen(size, &mut wide)?;
+        packed = widen(packed, &mut wide)?;
+        offset = widen(offset, &mut wide)?;
+    }
+    let packed = packed as usize;
+    let Some(start) = data_start(data, directory, offset as usize, name)? else {
+        return Err(Damage::HeadersDiffer);
+    };
+    if start > directory.start || packed > directory.start - start {
+        return Err(Damage::Truncated);
+    }
+
+    // Unix and macOS keep a file's mode in the upper half. 0xf000 is the mask for the file's type.
+    let is_unix = made_by >> 8 == 3 || made_by >> 8 == 19;
+    let mode = if is_unix { attributes >> 16 } else { 0 };
+    let ends_in_slash = name.len() > 0 && name[name.len() - 1] == b'/';
+    let kind = match mode & 0xf000 {
+        0xa000 => Kind::Symlink,
+        0x4000 => Kind::Folder,
+        0 | 0x8000 => if ends_in_slash { Kind::Folder } else { Kind::File },
+        _ => Kind::Special,
+    };
+    let packing = if flags & 1 != 0 {
+        Packing::Encrypted
+    } else if method == 0 {
+        Packing::Stored
+    } else if method == 8 {
+        Packing::Deflated
+    } else {
+        Packing::Unknown
+    };
+    Ok(Entry {
+        name: name.to_vec(),
+        kind,
+        target: Vec::new(),
+        start,
+        packed,
+        size,
+        packing,
+        crc: Some(crc),
+        executable: mode & 0o100 != 0,
+    })
+}
+
+/// Reads the entry's second header, which stands before its data. `None` if that gives it another name: then a tool
+/// that reads one header sees another file than a tool that reads the other.
+fn data_start(data: &[u8], directory: Directory, offset: usize, name: &[u8]) -> Result<Option<usize>, Damage> {
+    let Some(at) = directory.base.checked_add(offset) else {
+        return Err(Damage::BadHeader);
+    };
+    let Some(header) = part(data, at, 30) else {
+        return Err(Damage::Truncated);
+    };
+    if !has_at(header, 0, LOCAL) {
+        return Err(Damage::BadHeader);
+    }
+    let (Some(name_len), Some(extra_len)) = (u16_at(header, 26), u16_at(header, 28)) else {
+        return Err(Damage::Truncated);
+    };
+    let (name_len, extra_len) = (name_len as usize, extra_len as usize);
+    if part(data, at, 30 + name_len + extra_len).is_none() {
+        return Err(Damage::Truncated);
+    }
+    if name_len != name.len() || !has_at(data, at + 30, name) {
+        return Ok(None);
+    }
+    Ok(Some(at + 30 + name_len + extra_len))
+}
+
+/// The zip64 part of a record's extra field.
+fn find_wide(extra: &[u8]) -> Result<&[u8], Damage> {
+    let mut rest = extra;
+    while rest.len() >= 4 {
+        let (Some(id), Some(len)) = (u16_at(rest, 0), u16_at(rest, 2)) else {
+            return Err(Damage::Truncated);
+        };
+        let Some(field) = part(rest, 4, len as usize) else {
+            return Err(Damage::BadHeader);
+        };
+        if id == 1 {
+            return Ok(field);
+        }
+        rest = &rest[4 + len as usize..];
+    }
+    Err(Damage::BadHeader)
+}
+
+/// The value of a field, which is the next one in the zip64 part if the record says so.
+fn widen(value: u64, wide: &mut &[u8]) -> Result<u64, Damage> {
+    if value != ELSEWHERE {
+        return Ok(value);
+    }
+    let Some(value) = u64_at(wide, 0) else {
+        return Err(Damage::Truncated);
+    };
+    if wide.len() < 8 {
+        return Err(Damage::Truncated);
+    }
+    *wide = &wide[8..];
+    Ok(value)
+}
