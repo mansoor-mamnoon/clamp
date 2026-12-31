@@ -241,6 +241,9 @@ fn work(job: Job, path: &[u8], options: &Options) -> u8 {
         }
     }
     report.flush();
+    if report.has_failed {
+        return ERROR;
+    }
     if job == Job::List || report.refused == 0 && !report.is_stopped { DONE } else { REFUSED }
 }
 

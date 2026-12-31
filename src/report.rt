@@ -34,6 +34,8 @@ pub struct Report {
     pub done: u64,
     pub refused: u64,
     pub is_stopped: bool,
+    /// The system failed, as with a full disk. That is an error, and nothing that the archive did.
+    pub has_failed: bool,
 }
 
 const RED: &str = "\x1b[31m";
@@ -44,7 +46,7 @@ impl Report {
     #[unconfined]
     pub fn new(job: Job, json: bool, folder: Vec<u8>) -> Report {
         let colors = !json && io::stdout().is_terminal();
-        Report { job, json, colors, folder, out: Vec::new(), done: 0, refused: 0, is_stopped: false }
+        Report { job, json, colors, folder, out: Vec::new(), done: 0, refused: 0, is_stopped: false, has_failed: false }
     }
 
     fn say(&mut self, text: &str) {
@@ -86,6 +88,9 @@ impl Report {
         match state {
             State::Done => self.done = self.done.saturating_add(1),
             _ => self.refused = self.refused.saturating_add(1),
+        }
+        if let Some(Why::Failed) = why {
+            self.has_failed = true;
         }
         if self.json {
             let status = match state {
