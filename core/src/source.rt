@@ -1,0 +1,15 @@
+//! The files that `clamp guarantees` shows. They are the ones that this program was built from.
+
+pub const FILES: [(&str, &str); 11] = [
+    ("core/src/path.rt", include_str!("path.rt")),
+    ("core/src/taken.rt", include_str!("taken.rt")),
+    ("core/src/budget.rt", include_str!("budget.rt")),
+    ("core/src/unpack.rt", include_str!("unpack.rt")),
+    ("core/src/lib.rt", include_str!("lib.rt")),
+    ("core/src/zip.rt", include_str!("zip.rt")),
+    ("core/src/tar.rt", include_str!("tar.rt")),
+    ("core/src/gzip.rt", include_str!("gzip.rt")),
+    ("core/src/links.rt", include_str!("links.rt")),
+    ("core/src/judge.rt", include_str!("judge.rt")),
+    ("core/src/crc.rt", include_str!("crc.rt")),
+];

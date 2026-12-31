@@ -6,6 +6,7 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.clamp_core.crate.given use
     bytes-until_nul-given, crc-impl-Crc-new-given, crc-impl-Crc-sum-given, tar-decimal-given, tar-read-given,
     tar-read_pax-given, gzip-read-given, gzip-after_nul-given, zip-find_end-given, zip-find_wide-given, zip-read-given,
+    json-find-given, json-skip_space-given, json-skip_string-given, json-skip_value-given, json-string-given,
     links-resolve-given, fold-is_ascii-given, fold-lower-given, fold-is_mark-given, fold-add_folded-given,
     fold-sort_marks-given,
     path-check_bytes-given, path-ends_device-given, path-last_byte-given, path-names_device-given, path-safe_path-given
@@ -118,3 +119,21 @@ fold-sort_marks = record {
   loop-at = λ now. (length now.found.old ≡ now.len) × (now.at ≤ now.i) × (now.i < now.len);
   loop-at-measure = λ now. now.at;
 }
+
+abbrev pub json-skip_space {𝓁} : json-skip_space-given {𝓁, _}
+json-skip_space = record { loop-at = λ now. now.args.at ≤ now.at; loop-at-measure = λ now. length now.text - now.at; }
+
+abbrev pub json-skip_string {𝓁} : json-skip_string-given {𝓁, _}
+json-skip_string = record { loop-end = λ now. now.at < now.end; loop-end-measure = λ now. length now.text - now.end; }
+
+abbrev pub json-skip_value {𝓁} : json-skip_value-given {𝓁, _}
+json-skip_value = record {
+  loop-end = λ now. (now.at ≤ now.end) × (now.end ≤ length now.text.now);
+  loop-end-measure = λ now. length now.text - now.end;
+}
+
+abbrev pub json-find {𝓁} : json-find-given {𝓁, _}
+json-find = record { members = λ _. ⊤; members-measure = λ now. length now.text - now.at; }
+
+abbrev pub json-string {𝓁} : json-string-given {𝓁, _}
+json-string = record { loop-rest = λ _. ⊤; loop-rest-measure = λ now. length now.rest; }
