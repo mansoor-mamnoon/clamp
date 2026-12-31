@@ -1,0 +1,371 @@
+//! clamp: extracts zip and tar files from strangers.
+//!
+//! The rules are in `core`, which can do no input or output. `extract` applies them, and `fs` alone changes the disk.
+
+#![targets("x86_64-linux", "x86_64-windows")]
+
+mod extract;
+mod fs;
+mod guarantees;
+mod hook;
+mod report;
+
+use clamp_core::crc::Crc;
+use clamp_core::path::check_segment;
+use extract::{Archive, Limits, Place};
+use hook::Agent;
+use report::{Job, Report};
+use std::io;
+
+const VERSION: &str = "0.1.0";
+
+const HELP: &str = "\
+clamp - extract zip and tar files from strangers
+
+  clamp x FILE [-C DIR]    extract into DIR, or into a new folder named after FILE
+  clamp check FILE         say what would be refused, and write nothing
+  clamp ls FILE            list the entries
+  clamp guarantees [G1]    what is proved, with the contract from the source
+  clamp hook install claude|codex
+                           check archives before a coding agent extracts them
+
+  --max-size N             most bytes to write, such as 500m or 4g   (1g)
+  --max-ratio N            most that an entry may expand             (1000)
+  --max-files N            most entries                              (250000)
+  --links refuse|inside    make no links, or those that stay inside  (refuse)
+  --json                   a line of JSON for each entry
+
+Reads zip, tar, tar.gz and gz. Never writes over a file.
+Exit status: 0 all done, 2 something was refused, 1 error.
+";
+
+const DONE: u8 = 0;
+const ERROR: u8 = 1;
+const REFUSED: u8 = 2;
+
+#[derive(Drop)]
+struct Options {
+    limits: Limits,
+    json: bool,
+    folder: Option<Vec<u8>>,
+    /// What isn't an option.
+    words: Vec<Vec<u8>>,
+}
+
+#[unconfined]
+fn fail(parts: &[&[u8]]) -> u8 {
+    let mut out = b"clamp: ".to_vec();
+    for part in parts {
+        report::show(&mut out, part);
+    }
+    out.push(b'\n');
+    let _ = io::write_all(2, &out);
+    ERROR
+}
+
+/// A number, perhaps with k, m, g or t for a power of 1024.
+fn number(text: &[u8]) -> Option<u64> {
+    let mut value = 0u64;
+    let mut digits = 0u32;
+    let mut unit = 1u64;
+    for &b in text {
+        if unit != 1 {
+            return None;
+        }
+        if b'0' <= b && b <= b'9' {
+            value = value.checked_mul(10)?.checked_add((b - b'0') as u64)?;
+            digits = digits.saturating_add(1);
+        } else {
+            unit = match b {
+                b'k' | b'K' => 1 << 10,
+                b'm' | b'M' => 1 << 20,
+                b'g' | b'G' => 1 << 30,
+                b't' | b'T' => 1 << 40,
+                _ => return None,
+            };
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    value.checked_mul(unit)
+}
+
+/// Reads the arguments. An error is the argument that is wrong.
+fn parse(arguments: Vec<Vec<u8>>) -> Result<Options, Vec<u8>> {
+    let mut options = Options {
+        limits: Limits { size: 1 << 30, ratio: 1000, files: 250_000, allow_links: false },
+        json: false,
+        folder: None,
+        words: Vec::new(),
+    };
+    let mut arguments = arguments.into_iter();
+    let mut is_plain = false;
+    while let Some(argument) = arguments.next() {
+        if is_plain || !argument.starts_with(b"-") || argument.len() == 1 {
+            options.words.push(argument);
+            continue;
+        }
+        if argument.as_slice() == b"--" {
+            is_plain = true;
+            continue;
+        }
+        if argument.as_slice() == b"--json" {
+            options.json = true;
+            continue;
+        }
+        // The value is after a '=' or in the next argument.
+        let (name, value) = match argument.iter().position(|b| *b == b'=') {
+            Some(at) if at < argument.len() => (argument[..at].to_vec(), Some(argument[at + 1..].to_vec())),
+            _ => (argument.clone(), None),
+        };
+        let is_known = name.as_slice() == b"-C"
+            || name.as_slice() == b"--max-size"
+            || name.as_slice() == b"--max-ratio"
+            || name.as_slice() == b"--max-files"
+            || name.as_slice() == b"--links";
+        if !is_known {
+            return Err(argument);
+        }
+        let Some(value) = value.or_else(|| arguments.next()) else {
+            return Err(argument);
+        };
+        if name.as_slice() == b"-C" {
+            options.folder = Some(value);
+        } else if name.as_slice() == b"--links" {
+            options.limits.allow_links = if value.as_slice() == b"inside" {
+                true
+            } else if value.as_slice() == b"refuse" {
+                false
+            } else {
+                return Err(argument);
+            };
+        } else {
+            let Some(value) = number(&value) else {
+                return Err(argument);
+            };
+            if name.as_slice() == b"--max-size" {
+                options.limits.size = value;
+            } else if name.as_slice() == b"--max-ratio" {
+                options.limits.ratio = value;
+            } else {
+                options.limits.files = value;
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// The archive's name without its folder and its ending. Its files go into a folder of this name.
+fn stem(path: &[u8]) -> Vec<u8> {
+    let mut name = Vec::new();
+    for &b in path {
+        if b == b'/' || b == b'\\' {
+            name.clear();
+        } else {
+            name.push(b);
+        }
+    }
+    for ending in [".tar.gz", ".tgz", ".zip", ".tar", ".gz"] {
+        if name.len() > ending.len() && name.ends_with(ending.as_bytes()) {
+            name.truncate(name.len() - ending.len());
+            return name;
+        }
+    }
+    name.extend_from_slice(b".out");
+    name
+}
+
+#[unconfined]
+fn read_archive(path: &[u8], limits: Limits, crc: &Crc) -> Result<Result<Archive, clamp_core::why::Why>, u8> {
+    match fs::read_file(path) {
+        Ok(data) => Ok(extract::read(data, &stem(path), limits, crc)),
+        Err(error) => {
+            let text = io::Error::from_raw_os_error(error.0).to_string();
+            Err(fail(&[path, b": ", text.as_bytes()]))
+        }
+    }
+}
+
+/// `clamp x`, `clamp check` and `clamp ls`.
+#[unconfined]
+fn work(job: Job, path: &[u8], options: &Options) -> u8 {
+    let crc = Crc::new();
+    let limits = options.limits;
+    let archive = match read_archive(path, limits, &crc) {
+        Ok(archive) => archive,
+        Err(status) => return status,
+    };
+    let mut folder = match &options.folder {
+        Some(folder) => folder.clone(),
+        None => {
+            let mut name = stem(path);
+            if check_segment(&name).is_err() {
+                name = b"clamp.out".to_vec();
+            }
+            let mut folder = b"./".to_vec();
+            folder.extend_from_slice(&name);
+            folder
+        }
+    };
+    let mut report = Report::new(job, options.json, folder.clone());
+    let archive = match archive {
+        Ok(archive) => archive,
+        Err(why) => {
+            report.whole(why);
+            report.flush();
+            return if why.guarantee() == "G2" { REFUSED } else { ERROR };
+        }
+    };
+    match job {
+        Job::List => extract::list(&archive, limits, &crc, &mut report),
+        Job::Check => extract::run(&archive, limits, &crc, None, &mut report),
+        Job::Extract => {
+            if let Err(error) = fs::make_target(&folder) {
+                // A folder that the user names may exist. The one that is named after the archive may not.
+                if !error.is_exists() || options.folder.is_none() {
+                    let text = io::Error::from_raw_os_error(error.0).to_string();
+                    let hint: &[u8] = if error.is_exists() { b". Choose a folder with -C" } else { b"" };
+                    return fail(&[&folder, b": ", text.as_bytes(), hint]);
+                }
+            }
+            folder.push(b'/');
+            let root = match fs::open_target(&folder) {
+                Ok(root) => root,
+                Err(error) => {
+                    let text = io::Error::from_raw_os_error(error.0).to_string();
+                    return fail(&[&folder, b": ", text.as_bytes()]);
+                }
+            };
+            extract::run(&archive, limits, &crc, Some(Place::new(root)), &mut report);
+        }
+    }
+    report.flush();
+    if job == Job::List || report.refused == 0 && !report.is_stopped { DONE } else { REFUSED }
+}
+
+/// `clamp hook run`: reads what the agent sends, and blocks the command if an archive in it is bad.
+#[unconfined]
+fn hook_run() -> u8 {
+    let input = hook::read_input();
+    let Some(request) = hook::read_request(&input) else {
+        return DONE;
+    };
+    let crc = Crc::new();
+    // Links that stay inside are common in good archives, and other tools make them.
+    let limits = Limits { size: 1 << 30, ratio: 1000, files: 250_000, allow_links: true };
+    for name in hook::archives(&request.command) {
+        let Ok(data) = fs::read_file(&hook::path_in(&request.folder, &name)) else {
+            continue;
+        };
+        let mut report = Report::new(Job::Check, false, Vec::new());
+        match extract::read(data, b"file", limits, &crc) {
+            Ok(archive) => extract::run(&archive, limits, &crc, None, &mut report),
+            // It may be a format that Clamp doesn't read, so this says nothing against it.
+            Err(why) if why.guarantee() != "G2" => continue,
+            Err(why) => report.whole(why),
+        }
+        if report.refused > 0 || report.is_stopped {
+            let mut text = b"clamp blocked this command: ".to_vec();
+            report::show(&mut text, &name);
+            text.extend_from_slice(b" has entries that are not safe to extract.\n");
+            text.extend_from_slice(report.text());
+            text.extend_from_slice(b"Use `clamp x ");
+            report::show(&mut text, &name);
+            text.extend_from_slice(b"` instead. It extracts the safe entries and refuses the others.\n");
+            return hook::block(&text);
+        }
+    }
+    DONE
+}
+
+#[unconfined]
+fn hook_install(agent: Agent) -> u8 {
+    let (folder, path) = hook::settings(agent);
+    let before = match fs::read_file(path.as_bytes()) {
+        Ok(text) => text,
+        Err(error) if error.is_missing() => Vec::new(),
+        Err(_) => return fail(&[path.as_bytes(), b": can't be read"]),
+    };
+    if hook::is_installed(&before) {
+        println!("{} has the hook already", path);
+        return DONE;
+    }
+    let Some(after) = hook::with_hook(&before, agent) else {
+        return fail(&[path.as_bytes(), b": not the JSON that was expected, so it was left alone"]);
+    };
+    if let Err(error) = fs::make_target(folder.as_bytes()) {
+        if !error.is_exists() {
+            return fail(&[folder.as_bytes(), b": can't be made"]);
+        }
+    }
+    match std::fs::write(path, &after) {
+        Ok(()) => {
+            println!("added the hook to {}", path);
+            DONE
+        }
+        Err(_) => fail(&[path.as_bytes(), b": can't be written"]),
+    }
+}
+
+#[unconfined]
+fn run() -> u8 {
+    let mut arguments = Vec::new();
+    let mut given = std::env::args();
+    given.next_bytes();
+    while let Some(argument) = given.next_bytes() {
+        arguments.push(argument.to_vec());
+    }
+    for argument in arguments.as_slice() {
+        if argument.as_slice() == b"--help" || argument.as_slice() == b"-h" {
+            print!("{}", HELP);
+            return DONE;
+        }
+    }
+    if arguments.len() == 1 && arguments[0].as_slice() == b"--version" {
+        println!("clamp {}", VERSION);
+        return DONE;
+    }
+    let options = match parse(arguments) {
+        Ok(options) => options,
+        Err(argument) => return fail(&[b"what is ", &argument, b"? See clamp --help"]),
+    };
+    let words = options.words.as_slice();
+    if words.len() == 0 {
+        eprint!("{}", HELP);
+        return ERROR;
+    }
+    let command = words[0].as_slice();
+    if command == b"guarantees" && words.len() <= 2 {
+        let id = if words.len() == 2 { Some(words[1].as_slice()) } else { None };
+        return if guarantees::show(id) { DONE } else { fail(&[b"there are only G1 to G5"]) };
+    }
+    if command == b"hook" && words.len() == 3 {
+        if let Some(agent) = hook::agent(&words[2]) {
+            if words[1].as_slice() == b"install" {
+                return hook_install(agent);
+            }
+            if words[1].as_slice() == b"run" {
+                return hook_run();
+            }
+        }
+    }
+    let job = if command == b"x" {
+        Job::Extract
+    } else if command == b"check" {
+        Job::Check
+    } else if command == b"ls" {
+        Job::List
+    } else {
+        return fail(&[b"what is ", command, b"? See clamp --help"]);
+    };
+    if words.len() != 2 {
+        return fail(&[b"name one archive. See clamp --help"]);
+    }
+    work(job, &words[1], &options)
+}
+
+#[unconfined]
+fn main() -> u8 {
+    run()
+}
