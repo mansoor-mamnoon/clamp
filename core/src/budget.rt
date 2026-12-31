@@ -1,0 +1,77 @@
+//! G2: no more bytes than the limit are ever written.
+
+/// How many bytes may be written, and how many have been paid for. `within` holds for every `Budget` at all times.
+#[derive(Drop)]
+pub struct Budget {
+    limit: u64,
+    spent: u64,
+    ghost within: { spent ≤ limit },
+}
+
+/// Bytes that the budget has paid for. Only `Budget::pay` makes one, and the one function that writes to a file
+/// takes nothing else.
+#[derive(Drop)]
+pub struct Paid<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> Paid<'a> {
+    pub fn bytes(&self) -> &'a [u8]
+        ensures { result ≡ self.now.bytes }
+    {
+        self.bytes
+    }
+}
+
+impl Budget {
+    pub fn new(limit: u64) -> Budget
+        ensures { (result.limit ≡ limit) × (result.spent ≡ 0) }
+    {
+        Budget { limit, spent: 0 }
+    }
+
+    /// How many bytes may still be written.
+    pub fn room(&self) -> u64
+        ensures { self.now.spent + result ≡ self.now.limit }
+    {
+        self.limit - self.spent
+    }
+
+    pub fn spent(&self) -> u64
+        ensures { result ≡ self.now.spent }
+        ensures { result ≤ self.now.limit }
+    {
+        self.spent
+    }
+
+    /// [G2] Pays for bytes before they are written, or refuses.
+    ///
+    /// `pays` says: whoever gets `Paid` bytes has had their number added to the total.
+    /// `within` says: the total is never above the limit, whatever the answer. `same` says: the limit never moves.
+    pub fn pay<'a>(&mut self, bytes: &'a [u8]) -> Option<Paid<'a>>
+        ensures pays {
+            (paid : _) → result ≡ Some paid
+            → (self.new.spent ≡ self.old.spent + length paid.bytes.now) × (paid.bytes ≡ bytes)
+        }
+        ensures within { self.new.spent ≤ self.new.limit }
+        ensures same { self.new.limit ≡ self.old.limit }
+    {
+        let count = bytes.len() as u64;
+        if count > self.limit - self.spent {
+            return None;
+        }
+        self.spent += count;
+        Some(Paid { bytes })
+    }
+}
+
+/// [G2] The most that one entry may unpack to: what is left of the budget, and `max_ratio` times its packed size.
+pub fn most_bytes(packed: u64, max_ratio: u64, room: u64) -> u64
+    ensures room { result ≤ room }
+    ensures ratio { result ≤ packed * max_ratio }
+{
+    match packed.checked_mul(max_ratio) {
+        Some(most) if most < room => most,
+        _ => room,
+    }
+}
