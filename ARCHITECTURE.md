@@ -49,6 +49,7 @@ So a mistake in `extract.rt` can write the wrong file, but not one outside the f
 | [`src/extract.rt`](src/extract.rt) | The steps above |
 | [`src/report.rt`](src/report.rt), [`guarantees.rt`](src/guarantees.rt), [`hook.rt`](src/hook.rt), [`main.rt`](src/main.rt) | Output, `clamp guarantees`, the agent hook, the command line |
 | [`tools/corpus`](tools/corpus) | Writes and runs the attack corpus. It shares no code with Clamp. |
+| [`tools/trial`](tools/trial) | Compares with `bsdtar`, fuzzes, and times |
 | [`tools/unicode`](tools/unicode) | Writes `core/src/tables.rt` |
 | [`vendor`](vendor) | The Rattle project's proved DEFLATE decoder, unchanged |
 
@@ -68,4 +69,5 @@ What `core` is proved to do and what it isn't:
 
 - `cargo-rattle prove` says "this package is in the Rust dialect". That is because of `tools/`. No crate of the program is.
 - In 0.1.0-preview.4, `cargo-rattle status` calls each function of `core` unproved, because it doesn't look into the parts that it splits a large crate's proof into. The proof has them all.
-- Windows and macOS builds aren't made yet.
+- The Windows program is built from the same source without proofs, since Rattle models only Linux. `std::os::linux` has the same calls there.
+- There is no macOS build. Rattle makes no programs for it, and the community's port, rattle-mac, takes only programs of one crate.
