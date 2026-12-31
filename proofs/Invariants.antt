@@ -1,14 +1,23 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.clamp.crate.given use fs-read_all-given, fs-terminated-given
+from RattleGenerated.Prelude use ⊤
+from Rattle.clamp.crate.given use extract-run-given, fs-read_all-given, fs-terminated-given
 from Rattle.clamp_core.specs use All
 from Prim.Native.Nat use ℕ, ◌≤◌
 from native.List use length
 from std.Logic use ◌≢◌
+from std.Path use ◌≡◌
 
 abbrev pub fs-terminated {𝓁} : fs-terminated-given {𝓁, _}
 fs-terminated = record { loop-b = λ now. All (λ b. b ≢ 0) now.string; }
 
 abbrev pub fs-read_all {𝓁} : fs-read_all-given {𝓁, _}
 fs-read_all = record { loop-count = λ now. now.filled ≤ length now.data; }
+
+-- The budget that pays for the files keeps the limit that the user gave.
+abbrev pub extract-run {𝓁} : extract-run-given {𝓁, _}
+extract-run = record {
+  loop-i = λ now. now.budget.limit ≡ now.args.limits.size;
+  loop-link = λ _. ⊤;
+}

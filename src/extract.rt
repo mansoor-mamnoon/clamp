@@ -157,8 +157,12 @@ impl Place {
     }
 }
 
+/// [G2] `paid` says: if the file was written, this budget has paid for all of its bytes. `same` says: its limit stays.
 #[unconfined]
-fn write_file(place: &mut Place, path: &SafePath, bytes: &[u8], executable: bool, budget: &mut Budget) -> Result<(), Why> {
+fn write_file(place: &mut Place, path: &SafePath, bytes: &[u8], executable: bool, budget: &mut Budget) -> Result<(), Why>
+    ensures paid { result ≡ Ok tt → budget.new.spent ≡ budget.old.spent + length bytes.now }
+    ensures same { budget.new.limit ≡ budget.old.limit }
+{
     place.enter_parent(path)?;
     // Paid for before the file is made, so an entry that is over the limit leaves nothing behind.
     let Some(paid) = budget.pay(bytes) else {
@@ -209,8 +213,12 @@ enum Later {
 }
 
 /// Goes through the archive. `place` is the target folder, or `None` for a check.
+///
+/// [G2] The answer is the budget that paid for every byte. `limit` says that its limit is the user's `--max-size`.
 #[unconfined]
-pub fn run(archive: &Archive, limits: Limits, crc: &Crc, mut place: Option<Place>, report: &mut Report) {
+pub fn run(archive: &Archive, limits: Limits, crc: &Crc, mut place: Option<Place>, report: &mut Report) -> Budget
+    ensures limit { result.limit ≡ limits.size }
+{
     let data = archive.data.as_slice();
     let mut budget = Budget::new(limits.size);
     let mut taken = Taken::new();
@@ -221,7 +229,8 @@ pub fn run(archive: &Archive, limits: Limits, crc: &Crc, mut place: Option<Place
         count = count.saturating_add(1);
         if count > limits.files {
             report.entry(entry, State::Stopped, Some(Why::TooManyFiles));
-            return report.stop(Why::TooManyFiles, budget.spent());
+            report.stop(Why::TooManyFiles, budget.spent());
+            return budget;
         }
         let target = match target_of(data, entry, crc, limits) {
             Ok(target) => target,
@@ -270,7 +279,8 @@ pub fn run(archive: &Archive, limits: Limits, crc: &Crc, mut place: Option<Place
             Err(Why::OverLimit) => {
                 // What comes after it might still fit, but half an archive with holes in it helps nobody.
                 report.entry(entry, State::Stopped, Some(Why::OverLimit));
-                return report.stop(Why::OverLimit, budget.spent());
+                report.stop(Why::OverLimit, budget.spent());
+                return budget;
             }
             Err(why) => report.entry(entry, State::Refused, Some(why)),
         }
@@ -299,6 +309,7 @@ pub fn run(archive: &Archive, limits: Limits, crc: &Crc, mut place: Option<Place
         }
     }
     report.finish(budget.spent());
+    budget
 }
 
 /// Judges the entries by their headers alone. That is `clamp ls`.
