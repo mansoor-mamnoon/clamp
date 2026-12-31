@@ -17,14 +17,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sh .github/rattle.sh linux.tar.xz
       - name: Prove everything, from nothing
         run: |
           cargo-rattle prove --no-cache 2>&1 | tee proof.txt
           grep -q 'Proved .*`clamp`' proof.txt
           mkdir out && cp target/prove/bin/clamp out/clamp && cp proof.txt out/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: out
@@ -35,8 +35,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: linux
           path: out
@@ -71,12 +71,12 @@ jobs:
         shell: bash
     steps:
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sh .github/rattle.sh windows.zip
       - run: cargo-rattle build --release
       - run: cd tools && cargo-rattle build --release --bin corpus
       - run: tools/target/release/corpus.exe run target/release/clamp.exe corpus/evil
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: target/release/clamp.exe

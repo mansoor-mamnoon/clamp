@@ -10,6 +10,6 @@ cd "$RUNNER_TEMP"
 curl -fsSL --retry 3 -o "rattle.$1" "https://github.com/rattle-foundation/rattle/releases/download/$version/rattle-x86_64-$1"
 echo "$sum  rattle.$1" | sha256sum -c -
 case $1 in
-  *.zip) unzip -q "rattle.$1" && cygpath -w "$PWD/rattle-x86_64-windows" >> "$GITHUB_PATH" ;;
+  *.zip) "$SYSTEMROOT/System32/tar.exe" -xf "rattle.$1" && cygpath -w "$PWD/rattle-x86_64-windows" >> "$GITHUB_PATH" ;;
   *) tar -xf "rattle.$1" && echo "$PWD/rattle-x86_64-linux" >> "$GITHUB_PATH" ;;
 esac
