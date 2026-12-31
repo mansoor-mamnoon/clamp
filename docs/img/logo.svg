@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 345 120" role="img" aria-label="clamp">
+  <style>.w{fill:#1f2933}@media(prefers-color-scheme:dark){.w{fill:#e6e9ec}}</style>
+  <!-- a C-clamp that holds an archive box -->
+  <path d="M84 18H34a16 16 0 0 0-16 16v52a16 16 0 0 0 16 16h50" fill="none" stroke="#d9480f" stroke-width="13" stroke-linecap="round"/>
+  <path d="M84 18v14M84 102V88" stroke="#d9480f" stroke-width="13" stroke-linecap="round"/>
+  <rect x="58" y="41" width="52" height="38" rx="4" fill="#f4b183"/>
+  <path d="M84 41v38" stroke="#7a2e0b" stroke-width="5" stroke-dasharray="5 4"/>
+  <text class="w" x="136" y="82" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-weight="700" font-size="66" letter-spacing="-2">clamp</text>
+</svg>

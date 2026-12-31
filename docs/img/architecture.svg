@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 400" role="img" aria-label="How Clamp is built" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="14">
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="#52606d"/></marker></defs>
+  <rect width="860" height="400" rx="10" fill="#fff"/>
+  <g fill="#1f2933">
+    <rect x="24" y="24" width="812" height="92" rx="8" fill="#f5f7fa" stroke="#9aa5b1"/>
+    <text x="40" y="48" font-weight="700">src: the program</text>
+    <text x="820" y="48" text-anchor="end" fill="#52606d">input and output; system-call results are trusted</text>
+    <g fill="#fff" stroke="#9aa5b1"><rect x="40" y="62" width="120" height="38" rx="6"/><rect x="176" y="62" width="150" height="38" rx="6"/><rect x="342" y="62" width="120" height="38" rx="6"/><rect x="478" y="62" width="120" height="38" rx="6"/></g>
+    <rect x="614" y="62" width="206" height="38" rx="6" fill="#ffe8d9" stroke="#d9480f"/>
+    <g text-anchor="middle"><text x="100" y="86">main, hook</text><text x="251" y="86">extract, check, ls</text><text x="402" y="86">report</text><text x="538" y="86">guarantees</text><text x="717" y="86">fs: every system call</text></g>
+    <rect x="24" y="160" width="812" height="136" rx="8" fill="#ecf7ed" stroke="#2f855a"/>
+    <text x="40" y="184" font-weight="700">core: the rules</text>
+    <text x="820" y="184" text-anchor="end" fill="#276749">#![total]: no panic, no input or output, always ends</text>
+    <g fill="#fff" stroke="#2f855a"><rect x="40" y="200" width="180" height="78" rx="6"/><rect x="236" y="200" width="180" height="78" rx="6"/><rect x="432" y="200" width="180" height="78" rx="6"/><rect x="628" y="200" width="192" height="78" rx="6"/></g>
+    <g text-anchor="middle">
+      <text x="130" y="226" font-weight="700">readers  G3</text><text x="130" y="250">zip, tar, gzip</text><text x="130" y="268">bytes, crc</text>
+      <text x="326" y="226" font-weight="700">names  G1 G5</text><text x="326" y="250">path gives SafePath</text><text x="326" y="268">taken, fold</text>
+      <text x="522" y="226" font-weight="700">sizes  G2</text><text x="522" y="250">budget gives Paid</text><text x="522" y="268">unpack</text>
+      <text x="724" y="226" font-weight="700">links  G4</text><text x="724" y="250">links gives Target</text><text x="724" y="268">judge</text>
+    </g>
+    <rect x="24" y="340" width="812" height="42" rx="8" fill="#ecf7ed" stroke="#2f855a"/>
+    <text x="40" y="366"><tspan font-weight="700">vendor/inflate</tspan>: proved DEFLATE from the Rattle project, unchanged</text>
+  </g>
+  <g stroke="#52606d" stroke-width="2" marker-end="url(#a)"><path d="M251 116V158"/><path d="M130 296V338"/></g>
+  <path d="M717 160V104" stroke="#d9480f" stroke-width="2" marker-end="url(#a)"/>
+  <text x="707" y="143" text-anchor="end" fill="#d9480f">fs takes only SafePath names, Paid bytes and Targets</text>
+</svg>
