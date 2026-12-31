@@ -17,7 +17,7 @@ use hook::Agent;
 use report::{Job, Report};
 use std::io;
 
-const VERSION: &str = "0.1.0";
+const VERSION: &str = "0.1.1";
 
 const HELP: &str = "\
 clamp - extract zip and tar files from strangers
@@ -219,7 +219,9 @@ fn work(job: Job, path: &[u8], options: &Options) -> u8 {
     };
     match job {
         Job::List => extract::list(&archive, limits, &crc, &mut report),
-        Job::Check => extract::run(&archive, limits, &crc, None, &mut report),
+        Job::Check => {
+            extract::run(&archive, limits, &crc, None, &mut report);
+        }
         Job::Extract => {
             if let Err(error) = fs::make_target(&folder) {
                 // A folder that the user names may exist. The one that is named after the archive may not.
@@ -263,7 +265,9 @@ fn hook_run() -> u8 {
         };
         let mut report = Report::new(Job::Check, false, Vec::new());
         match extract::read(data, b"file", limits, &crc) {
-            Ok(archive) => extract::run(&archive, limits, &crc, None, &mut report),
+            Ok(archive) => {
+                extract::run(&archive, limits, &crc, None, &mut report);
+            }
             // It may be a format that Clamp doesn't read, so this says nothing against it.
             Err(why) if why.guarantee() != "G2" => continue,
             Err(why) => report.whole(why),
