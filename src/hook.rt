@@ -1,0 +1,273 @@
+//! `clamp hook`: checks an archive before a coding agent extracts it with another tool.
+//!
+//! This is no firewall for commands. It knows `unzip`, `tar`, `gtar` and `bsdtar`, splits the command into words in
+//! the simplest way, and lets through whatever it doesn't understand.
+
+use clamp_core::json;
+use std::io;
+
+use crate::fs;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Agent {
+    Claude,
+    Codex,
+}
+
+pub fn agent(name: &[u8]) -> Option<Agent> {
+    if name == b"claude" {
+        Some(Agent::Claude)
+    } else if name == b"codex" {
+        Some(Agent::Codex)
+    } else {
+        None
+    }
+}
+
+/// The archives that a command would extract, as it names them.
+pub fn archives(command: &[u8]) -> Vec<Vec<u8>> {
+    let mut found = Vec::new();
+    let mut words: Vec<Vec<u8>> = Vec::new();
+    let mut word: Vec<u8> = Vec::new();
+    let mut quote = 0u8;
+    for &b in command {
+        if quote != 0 {
+            if b == quote {
+                quote = 0;
+            } else {
+                word.push(b);
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = b;
+        } else if b == b' ' || b == b'\t' {
+            end_word(&mut words, &mut word);
+        } else if b == b';' || b == b'&' || b == b'|' || b == b'\n' || b == b'(' || b == b')' {
+            end_word(&mut words, &mut word);
+            add_archive(&words, &mut found);
+            words.clear();
+        } else {
+            word.push(b);
+        }
+    }
+    end_word(&mut words, &mut word);
+    add_archive(&words, &mut found);
+    found
+}
+
+fn end_word(words: &mut Vec<Vec<u8>>, word: &mut Vec<u8>) {
+    if word.len() > 0 {
+        words.push(word.clone());
+        word.clear();
+    }
+}
+
+fn after_slash(word: &[u8]) -> &[u8] {
+    let mut name = word;
+    let mut rest = word;
+    while rest.len() > 0 {
+        let b = rest[0];
+        rest = &rest[1..];
+        if b == b'/' {
+            name = rest;
+        }
+    }
+    name
+}
+
+fn add_archive(words: &[Vec<u8>], found: &mut Vec<Vec<u8>>) {
+    // `sudo unzip` and `FOO=1 tar` are still that tool.
+    let mut first = 0usize;
+    while first < words.len() && (words[first].as_slice() == b"sudo" || words[first].contains(&b'=')) {
+        first += 1;
+    }
+    if first >= words.len() {
+        return;
+    }
+    let tool = after_slash(&words[first]);
+    let archive = if tool == b"unzip" {
+        of_unzip(&words[first + 1..])
+    } else if tool == b"tar" || tool == b"gtar" || tool == b"bsdtar" {
+        of_tar(&words[first + 1..])
+    } else {
+        None
+    };
+    // A name with a variable or a command in it is only known to the shell.
+    if let Some(archive) = archive {
+        if !archive.contains(&b'$') && !archive.contains(&b'`') && !archive.contains(&b'*') {
+            found.push(archive);
+        }
+    }
+}
+
+/// `unzip`'s first word that is no option. `-d` and `-P` take the next word.
+fn of_unzip(words: &[Vec<u8>]) -> Option<Vec<u8>> {
+    let mut is_value = false;
+    for word in words {
+        if is_value {
+            is_value = false;
+        } else if word.as_slice() == b"-d" || word.as_slice() == b"-P" {
+            is_value = true;
+        } else if word.len() > 0 && word[0] == b'-' {
+            // Listing and testing write nothing.
+            if word.contains(&b'l') || word.contains(&b't') || word.contains(&b'Z') {
+                return None;
+            }
+        } else {
+            return Some(word.clone());
+        }
+    }
+    None
+}
+
+/// `tar`'s archive, if it extracts: `xzf A`, `-xzf A`, `-x -f A`, `--extract --file=A`.
+fn of_tar(words: &[Vec<u8>]) -> Option<Vec<u8>> {
+    let (mut extracts, mut is_file, mut is_first) = (false, false, true);
+    let mut archive = None;
+    for word in words {
+        if is_file {
+            is_file = false;
+            archive = Some(word.clone());
+        } else if word.as_slice() == b"--extract" || word.as_slice() == b"--get" {
+            extracts = true;
+        } else if word.as_slice() == b"--file" {
+            is_file = true;
+        } else if word.starts_with(b"--file=") && word.len() >= 7 {
+            archive = Some(word[7..].to_vec());
+        } else if word.starts_with(b"--") {
+        } else if is_first || word.starts_with(b"-") {
+            if word.contains(&b'x') {
+                extracts = true;
+            }
+            is_file = word.len() > 0 && word[word.len() - 1] == b'f';
+        }
+        is_first = false;
+    }
+    if extracts { archive } else { None }
+}
+
+/// What an agent sent: the command, and the folder that it runs in.
+#[derive(Drop)]
+pub struct Request {
+    pub command: Vec<u8>,
+    pub folder: Vec<u8>,
+}
+
+pub fn read_request(text: &[u8]) -> Option<Request> {
+    let start = json::skip_space(text, 0);
+    let folder = match json::find(text, start, b"cwd") {
+        Some(at) => json::string(text, at).unwrap_or(Vec::new()),
+        None => Vec::new(),
+    };
+    let object = json::find(text, start, b"tool_input")?;
+    let command = json::string(text, json::find(text, object, b"command")?)?;
+    Some(Request { command, folder })
+}
+
+/// The archive's path from here. The command runs in the request's folder.
+pub fn path_in(folder: &[u8], archive: &[u8]) -> Vec<u8> {
+    if archive.starts_with(b"/") || folder.len() == 0 {
+        return archive.to_vec();
+    }
+    let mut path = folder.to_vec();
+    path.push(b'/');
+    path.extend_from_slice(archive);
+    path
+}
+
+/// Where an agent keeps the hooks of a project: the folder, and the file in it.
+pub fn settings(agent: Agent) -> (&'static str, &'static str) {
+    match agent {
+        Agent::Claude => (".claude", ".claude/settings.json"),
+        Agent::Codex => (".codex", ".codex/hooks.json"),
+    }
+}
+
+/// Both agents take the same entry.
+fn entry(agent: Agent) -> &'static str {
+    match agent {
+        Agent::Claude => {
+            "{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\": \"clamp hook run claude\"}]}"
+        }
+        Agent::Codex => {
+            "{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\": \"clamp hook run codex\"}]}"
+        }
+    }
+}
+
+pub fn is_installed(text: &[u8]) -> bool {
+    let mark = b"clamp hook run";
+    let mut rest = text;
+    while rest.len() >= mark.len() {
+        if rest.starts_with(mark) {
+            return true;
+        }
+        rest = &rest[1..];
+    }
+    false
+}
+
+/// Adds the hook to the text of a settings file. Everything else in it stays as it is, to the byte.
+/// `None` if the text isn't as expected. Then the user has to add it by hand.
+pub fn with_hook(text: &[u8], agent: Agent) -> Option<Vec<u8>> {
+    let start = json::skip_space(text, 0);
+    if start >= text.len() {
+        return Some(wrap(agent, "{\n  \"hooks\": {\n    \"PreToolUse\": [\n      ", "\n    ]\n  }\n}\n"));
+    }
+    if text[start] != b'{' {
+        return None;
+    }
+    json::skip_value(text, start)?;
+    let Some(hooks) = json::find(text, start, b"hooks") else {
+        return insert(agent, text, start, b'}', "\n  \"hooks\": {\"PreToolUse\": [", "]}");
+    };
+    if hooks >= text.len() || text[hooks] != b'{' {
+        return None;
+    }
+    let Some(list) = json::find(text, hooks, b"PreToolUse") else {
+        return insert(agent, text, hooks, b'}', "\"PreToolUse\": [", "]");
+    };
+    if list >= text.len() || text[list] != b'[' {
+        return None;
+    }
+    insert(agent, text, list, b']', "", "")
+}
+
+fn wrap(agent: Agent, before: &str, after: &str) -> Vec<u8> {
+    let mut out = before.as_bytes().to_vec();
+    out.extend_from_slice(entry(agent).as_bytes());
+    out.extend_from_slice(after.as_bytes());
+    out
+}
+
+/// Puts the hook first in the object or list that opens at `open`, with a comma if anything follows.
+fn insert(agent: Agent, text: &[u8], open: usize, close: u8, before: &str, after: &str) -> Option<Vec<u8>> {
+    if open >= text.len() {
+        return None;
+    }
+    let next = json::skip_space(text, open + 1);
+    if next >= text.len() {
+        return None;
+    }
+    let mut out = text[..open + 1].to_vec();
+    out.extend_from_slice(&wrap(agent, before, after));
+    if text[next] != close {
+        out.push(b',');
+    }
+    out.extend_from_slice(&text[open + 1..]);
+    Some(out)
+}
+
+/// Reads what the agent sends. It comes on standard input.
+#[unconfined]
+pub fn read_input() -> Vec<u8> {
+    fs::read_all(0, 1 << 16).unwrap_or(Vec::new())
+}
+
+/// The exit status that blocks the command. The agent then reads the text on standard error as the reason.
+pub const BLOCK: u8 = 2;
+
+#[unconfined]
+pub fn block(reason: &[u8]) -> u8 {
+    let _ = io::write_all(2, reason);
+    BLOCK
+}
