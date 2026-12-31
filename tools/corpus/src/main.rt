@@ -87,11 +87,14 @@ fn run(clamp: &str, folder: &str) -> usize {
             }
             let output = command.output().unwrap();
             let text = String::from_utf8_lossy(&output.stdout).to_string();
-            if output.status.code() != Some(case.status) {
-                wrong.push(format!("{}: exit status {:?}, not {}", job, output.status.code(), case.status));
+            // Windows can't have control characters in a name, so there the system says no.
+            let is_no_name = env::consts::OS == "windows" && job == "x" && case.file == "escape-codes.zip";
+            let (status, expected): (i32, &[&str]) = if is_no_name { (1, &["system"]) } else { (case.status, case.codes) };
+            if output.status.code() != Some(status) {
+                wrong.push(format!("{}: exit status {:?}, not {}", job, output.status.code(), status));
             }
-            if codes(&text) != case.codes {
-                wrong.push(format!("{}: codes {:?}, not {:?}", job, codes(&text), case.codes));
+            if codes(&text) != expected {
+                wrong.push(format!("{}: codes {:?}, not {:?}", job, codes(&text), expected));
             }
             if text.contains('\u{1b}') {
                 wrong.push(format!("{}: an escape code reaches the terminal", job));
