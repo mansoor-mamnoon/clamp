@@ -5,7 +5,7 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.clamp_core.crate.given use
     bytes-until_nul-given, crc-impl-Crc-new-given, crc-impl-Crc-sum-given, tar-decimal-given, tar-read-given,
-    tar-read_pax-given,
+    tar-read_pax-given, gzip-read-given, gzip-after_nul-given, zip-find_end-given, zip-find_wide-given, zip-read-given,
     path-check_bytes-given, path-ends_device-given, path-last_byte-given, path-names_device-given, path-safe_path-given
 from Rattle.clamp_core.specs use All, AllSegments, IsNameByte, ends_device, last, last_from, names_device
 from Prim.Native.Nat use suc, zero
@@ -66,3 +66,25 @@ tar-read_pax = record {
 
 abbrev pub tar-decimal {𝓁} : tar-decimal-given {𝓁, _}
 tar-decimal = record { loop-b = λ now. now.digits + length now.b-iterator ≤ length now.text.now; }
+
+-- Each turn takes a member or makes more room, so one of the two parts of the measure gets smaller.
+abbrev pub gzip-read {𝓁} : gzip-read-given {𝓁, _}
+gzip-read = record {
+  loop-at = λ now. (now.filled ≤ length now.out) × (length now.out ≤ now.most);
+  loop-at-measure = λ now. (length now.data - now.at) + (now.most - length now.out);
+}
+
+abbrev pub gzip-after_nul {𝓁} : gzip-after_nul-given {𝓁, _}
+gzip-after_nul = record {
+  loop-at = λ now. (now.from ≤ now.at) × (now.at ≤ length now.data.now);
+  loop-at-measure = λ now. length now.data - now.at;
+}
+
+abbrev pub zip-find_end {𝓁} : zip-find_end-given {𝓁, _}
+zip-find_end = record { loop-comment = λ _. ⊤; loop-comment-measure = λ now. 65536 - now.comment; }
+
+abbrev pub zip-find_wide {𝓁} : zip-find_wide-given {𝓁, _}
+zip-find_wide = record { loop-rest = λ _. ⊤; loop-rest-measure = λ now. length now.rest; }
+
+abbrev pub zip-read {𝓁} : zip-read-given {𝓁, _}
+zip-read = record { loop-at = λ _. ⊤; loop-at-measure = λ now. now.directory.end - now.at; }
