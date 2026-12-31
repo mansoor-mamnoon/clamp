@@ -1,0 +1,13 @@
+{
+  "name": "clamp",
+  "version": "0.1.0",
+  "crates": {
+    "format": {"path": "vendor/format", "deps": ["std"]},
+    "lemmas": {"path": "vendor/lemmas", "deps": ["format", "std"]},
+    "bytes": {"path": "vendor/bytes", "deps": ["format", "lemmas", "std"]},
+    "common": {"path": "vendor/common", "deps": ["bytes", "format", "lemmas", "std"]},
+    "inflate": {"path": "vendor/inflate", "deps": ["bytes", "common", "format", "lemmas", "std"]},
+    "clamp_core": {"path": "core", "deps": ["common", "inflate", "std"]},
+    "clamp": {"path": ".", "deps": ["clamp_core", "std"]}
+  }
+}

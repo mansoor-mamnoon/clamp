@@ -1,0 +1,197 @@
+//! Every call that Clamp makes to the file system. This is what the proofs rest on and don't cover: that the system
+//! does what each call says.
+//!
+//! Each function that makes something in the target folder takes one name, and its `requires` asks for a proof that the
+//! name is one safe segment. With no '/' in a name and `O_NOFOLLOW` on each open, the system never walks a path here.
+
+use clamp_core::budget::Paid;
+use clamp_core::links::Target;
+use std::os::linux;
+
+ghost { from Rattle.clamp_core.specs use IsSegment };
+ghost { from Rattle.std.specs.System.Linux use is_string };
+
+const HERE: u32 = 0xffff_ff9c;
+
+const O_NOCTTY: u32 = 0x100;
+const O_CLOEXEC: u32 = 0x8_0000;
+/// `O_NOCTTY | O_CLOEXEC | O_DIRECTORY`
+const OPEN_FOLDER: u32 = 0x9_0100;
+const O_NOFOLLOW: u32 = 0x2_0000;
+/// `O_NOCTTY | O_CLOEXEC | O_NOFOLLOW | O_WRONLY | O_CREAT | O_EXCL`
+const NEW_FILE: u32 = 0xa_01c1;
+
+const EXISTS: i32 = 17;
+
+/// Linux's number of an error.
+#[derive(Clone, Copy)]
+pub struct Errno(pub i32);
+
+impl Errno {
+    pub fn is_exists(self) -> bool {
+        self.0 == EXISTS
+    }
+
+    pub fn is_missing(self) -> bool {
+        self.0 == 2
+    }
+
+    /// `ENOTDIR`, or `ELOOP`, which is what `O_NOFOLLOW` says of a link.
+    pub fn is_not_folder(self) -> bool {
+        self.0 == 20 || self.0 == 40
+    }
+}
+
+/// An open file or folder, which closes when it is dropped.
+pub struct Handle {
+    descriptor: u32,
+}
+
+impl Drop for Handle {
+    #[unconfined]
+    fn drop(&mut self) {
+        unsafe { linux::close(self.descriptor) };
+    }
+}
+
+fn answer(result: isize) -> Result<usize, Errno> {
+    if result < 0 { Err(Errno(result.saturating_neg().min(4095) as i32)) } else { Ok(result as usize) }
+}
+
+fn opened(result: isize) -> Result<Handle, Errno> {
+    let descriptor = answer(result)?;
+    Ok(Handle { descriptor: (descriptor & 0x7fff_ffff) as u32 })
+}
+
+/// The bytes with a zero at the end, as the system wants them. `None` if one is inside, or if there are too many.
+#[total]
+fn terminated(name: &[u8]) -> Option<Vec<u8>>
+    ensures { (it : _) → result ≡ Some it → is_string it ≡ true }
+{
+    let mut string = Vec::new();
+    for &b in name {
+        if b == 0 {
+            return None;
+        }
+        string.push(b);
+    }
+    if string.len() > 4095 {
+        return None;
+    }
+    string.push(0);
+    Some(string)
+}
+
+const BAD_NAME: Errno = Errno(22);
+
+// Outside of the target folder: what the user names on the command line.
+
+/// Opens the folder that everything is written below.
+#[unconfined]
+pub fn open_target(path: &[u8]) -> Result<Handle, Errno> {
+    let path = terminated(path).ok_or(BAD_NAME)?;
+    opened(linux::openat(HERE, &path, OPEN_FOLDER, 0))
+}
+
+/// Makes a folder that the user named. It is an error if it exists.
+#[unconfined]
+pub fn make_target(path: &[u8]) -> Result<(), Errno> {
+    let path = terminated(path).ok_or(BAD_NAME)?;
+    answer(linux::mkdirat(HERE, &path, 0o777))?;
+    Ok(())
+}
+
+/// Reads a whole file that the user named.
+#[unconfined]
+pub fn read_file(path: &[u8]) -> Result<Vec<u8>, Errno> {
+    let path = terminated(path).ok_or(BAD_NAME)?;
+    let file = opened(linux::openat(HERE, &path, O_NOCTTY | O_CLOEXEC, 0))?;
+    let mut status = [0u8; 144];
+    answer(linux::fstat(file.descriptor, &mut status))?;
+    let size = clamp_core::bytes::u64_at(&status, 48).unwrap_or(0).min(1 << 40) as usize;
+    read_all(file.descriptor, size)
+}
+
+/// Reads until the end. `size` is a guess.
+#[unconfined]
+pub fn read_all(descriptor: u32, size: usize) -> Result<Vec<u8>, Errno>
+    requires { size ≤ 2 ^ 40 }
+{
+    let mut data = Vec::zeroed(size + 1);
+    let mut filled = 0;
+    loop {
+        if filled >= data.len() {
+            data.extend_zeroed(data.len().max(1 << 16));
+        }
+        let count = answer(linux::read(descriptor, &mut data[filled..]))?;
+        if count == 0 {
+            data.truncate(filled);
+            return Ok(data);
+        }
+        filled += count.min(data.len() - filled);
+    }
+}
+
+// Inside of the target folder.
+
+/// Opens the folder `name` in `folder`, and makes it first if `create` says so. A link is refused.
+#[unconfined]
+pub fn enter(folder: &Handle, name: &[u8], create: bool) -> Result<Handle, Errno>
+    requires { IsSegment name.now }
+{
+    let name = terminated(name).ok_or(BAD_NAME)?;
+    if create {
+        if let Err(error) = answer(linux::mkdirat(folder.descriptor, &name, 0o777)) {
+            if !error.is_exists() {
+                return Err(error);
+            }
+        }
+    }
+    opened(linux::openat(folder.descriptor, &name, OPEN_FOLDER | O_NOFOLLOW, 0))
+}
+
+/// Makes the file `name` in `folder`. If anything has that name already, even a broken link, that is an error.
+#[unconfined]
+pub fn create(folder: &Handle, name: &[u8], executable: bool) -> Result<Handle, Errno>
+    requires { IsSegment name.now }
+{
+    let name = terminated(name).ok_or(BAD_NAME)?;
+    opened(linux::openat(folder.descriptor, &name, NEW_FILE, if executable { 0o777 } else { 0o666 }))
+}
+
+/// [G2] Writes bytes to a file that `create` made. It takes nothing but bytes that the budget has paid for.
+#[unconfined]
+pub fn write(file: &Handle, paid: Paid) -> Result<(), Errno> {
+    let mut rest = paid.bytes();
+    while rest.len() > 0 {
+        let count = answer(linux::write(file.descriptor, rest))?;
+        if count == 0 || count > rest.len() {
+            return Err(Errno(5));
+        }
+        rest = &rest[count..];
+    }
+    Ok(())
+}
+
+/// [G4] Makes a symlink. `Target` is a target that `links::resolve` has checked.
+#[unconfined]
+pub fn symlink(folder: &Handle, name: &[u8], target: &Target) -> Result<(), Errno>
+    requires { IsSegment name.now }
+{
+    let name = terminated(name).ok_or(BAD_NAME)?;
+    let target = terminated(&target.text()).ok_or(BAD_NAME)?;
+    answer(linux::symlinkat(&target, folder.descriptor, &name))?;
+    Ok(())
+}
+
+/// Gives a file a second name. With no flag, `linkat` doesn't follow a link.
+#[unconfined]
+pub fn hardlink(from: &Handle, old: &[u8], to: &Handle, new: &[u8]) -> Result<(), Errno>
+    requires old { IsSegment old.now }
+    requires new { IsSegment new.now }
+{
+    let old = terminated(old).ok_or(BAD_NAME)?;
+    let new = terminated(new).ok_or(BAD_NAME)?;
+    answer(linux::linkat(from.descriptor, &old, to.descriptor, &new, 0))?;
+    Ok(())
+}

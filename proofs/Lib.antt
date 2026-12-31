@@ -1,0 +1,23 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, suc, zero
+from Rattle.clamp_core.specs use All
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.std.specs.System.Linux use ends_at_first_zero
+from RattleGenerated.Prelude use true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use refl, ◌≡◌
+
+pub all-append : (P : ℕ → Type 0) (xs : List ℕ) (x : ℕ) → All P xs → P x → All P (xs ++ [ x ])
+all-append P [] x _ good = (good, tt)
+all-append P (y ∷ xs) x all good = (all.0, all-append P xs x all.1 good)
+
+-- A name with no zero in it is a string for the system once a zero is put at its end.
+pub ends-append : (xs : List ℕ) → All (λ b. b ≢ 0) xs → ends_at_first_zero (xs ++ [ 0 ]) ≡ true
+ends-append [] _ = refl
+ends-append (zero ∷ xs) all = absurd (all.0 refl)
+ends-append (suc n ∷ xs) all = ends-append xs all.1
+
+pub ruleset default_tactic = (auto, all-append, ends-append)
