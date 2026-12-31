@@ -1,0 +1,127 @@
+//! `clamp guarantees`: each promise in plain words, and then its contract as it stands in the source.
+//!
+//! The source is a part of this program, and this looks for `[G1]` and so on in its comments. So what it shows, with
+//! the line's number, is always what this program was built from.
+
+use clamp_core::source::FILES;
+use std::io;
+
+struct Guarantee {
+    id: &'static str,
+    title: &'static str,
+    text: &'static str,
+    not: &'static str,
+}
+
+const GUARANTEES: [Guarantee; 5] = [
+    Guarantee {
+        id: "G1",
+        title: "Nothing is written outside the target folder.",
+        text: "Every name in an archive becomes a path of plain names below the target folder, or is refused.\n\
+               No \"..\", no absolute path, no drive (C:), no \\\\server\\share, on any system.\n\
+               This is proved for every possible name.",
+        not: "That the system does what a call says. Clamp hands it one plain name at a time, and never follows a link.",
+    },
+    Guarantee {
+        id: "G2",
+        title: "An archive can't fill the disk.",
+        text: "The bytes written never exceed --max-size, and no entry unpacks to more than --max-ratio times its\n\
+               packed size. Bytes are counted before they are written, and no others can be written.",
+        not: "What folders, links and the names themselves take on the disk. --max-files bounds how many there are.",
+    },
+    Guarantee {
+        id: "G3",
+        title: "No archive can crash the readers or make them hang.",
+        text: "The zip, tar and gzip readers always end. They never panic, never read outside their buffer and never\n\
+               overflow a number, whatever the bytes are. `#![total]` on the crate asks the compiler for that proof.",
+        not: "Running out of memory. Clamp keeps the archive, and one unpacked entry or .tar.gz, in memory.",
+    },
+    Guarantee {
+        id: "G4",
+        title: "Links can't lead outside, and are refused by default.",
+        text: "With --links=inside, a symlink is made only if its target, followed from the link's own folder, stays\n\
+               below the target folder. Links are made last, so nothing is written through one.\n\
+               Devices, pipes and sockets are always refused.",
+        not: "Links that were in the folder before Clamp ran. It won't write through them, but it doesn't remove them.",
+    },
+    Guarantee {
+        id: "G5",
+        title: "Names that Windows or macOS would change are refused.",
+        text: "CON, NUL.txt and the other devices, names that end in a dot or a space, file:stream, and two entries\n\
+               that differ only by case or by Unicode form. The rules for single names are proved to be followed.",
+        not: "That the list of rules is complete, and the check for two entries that are one file, which is tested.",
+    },
+];
+
+/// Shows one guarantee, or a short list of all. The answer is `false` if there is no such guarantee.
+#[unconfined]
+pub fn show(id: Option<&[u8]>) -> bool {
+    let mut out = String::new();
+    let mut is_found = false;
+    for guarantee in &GUARANTEES {
+        match id {
+            None => {
+                out.push_str(guarantee.id);
+                out.push_str("  ");
+                out.push_str(guarantee.title);
+                out.push('\n');
+                is_found = true;
+            }
+            Some(id) => if id.eq_ignore_ascii_case(guarantee.id.as_bytes()) {
+                explain(&mut out, guarantee);
+                is_found = true;
+            },
+        }
+    }
+    if id.is_none() {
+        out.push_str("\n`clamp guarantees G1` shows one with its contract from the source.\n");
+    }
+    let _ = io::write_all(1, out.as_bytes());
+    is_found
+}
+
+fn explain(out: &mut String, guarantee: &Guarantee) {
+    out.push_str(guarantee.id);
+    out.push_str("  ");
+    out.push_str(guarantee.title);
+    out.push_str("\n\n");
+    out.push_str(guarantee.text);
+    out.push_str("\n\nNot covered: ");
+    out.push_str(guarantee.not);
+    out.push('\n');
+    let mut mark = String::new();
+    mark.push('[');
+    mark.push_str(guarantee.id);
+    mark.push(']');
+    for (file, text) in FILES {
+        contracts(out, file, text, &mark);
+    }
+}
+
+/// Copies each comment that has `mark` in it, and the signature and clauses that follow it.
+fn contracts(out: &mut String, file: &str, text: &str, mark: &str) {
+    let mut number = 0u32;
+    let mut is_shown = false;
+    for line in text.lines() {
+        number = number.saturating_add(1);
+        let trimmed = line.trim_start();
+        if !is_shown && trimmed.starts_with("//") && line.contains(mark) {
+            is_shown = true;
+            out.push('\n');
+            out.push_str(file);
+            out.push(':');
+            out.push_str(&number.to_string());
+            out.push('\n');
+        }
+        if is_shown {
+            // The body starts with a line that is only a brace. A comment on a whole file ends with an empty line.
+            if trimmed == "{" || trimmed == "" {
+                is_shown = false;
+                continue;
+            }
+            out.push_str("  ");
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+}
