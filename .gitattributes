@@ -1,0 +1,5 @@
+* -text
+*.rt linguist-language=Rust
+corpus/evil/* binary
+corpus/evil/README.md -binary
+vendor/** linguist-vendored

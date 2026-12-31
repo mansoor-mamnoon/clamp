@@ -1,0 +1,82 @@
+name: CI
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  schedule:
+    - cron: "17 3 * * 1"
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  prove:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh .github/rattle.sh linux.tar.xz
+      - name: Prove everything, from nothing
+        run: |
+          cargo-rattle prove --no-cache 2>&1 | tee proof.txt
+          grep -q 'Proved .*`clamp`' proof.txt
+          mkdir out && cp target/prove/bin/clamp out/clamp && cp proof.txt out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: out
+
+  # The rest uses the very program that `prove` made.
+  test:
+    needs: prove
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: out
+      - run: sh .github/rattle.sh linux.tar.xz
+      - run: sudo apt-get install -y -qq libarchive-tools unzip > /dev/null
+      - run: chmod +x out/clamp && cd tools && cargo-rattle build --release
+      - name: Attack corpus
+        run: tools/target/release/corpus run out/clamp corpus/evil
+      - name: The corpus is what its source makes
+        run: tools/target/release/corpus write corpus/evil && git diff --exit-code corpus/evil
+      - name: Same files as bsdtar
+        run: |
+          mkdir real && cd real
+          while read -r name url; do curl -fsSL --retry 3 -o "$name" "$url"; done < ../bench/archives.txt
+          cd .. && tools/target/release/trial same out/clamp real/*
+      - name: Fuzz
+        run: |
+          seconds=${{ github.event_name == 'schedule' && 1500 || 60 }}
+          for seed in 1 2 3 4; do
+            tools/target/release/trial fuzz out/clamp corpus/evil $seconds $((seed + GITHUB_RUN_NUMBER * 10)) &
+            jobs="${jobs-} $!"
+          done
+          for job in $jobs; do wait "$job"; done
+      - name: Time
+        run: tools/target/release/trial time out/clamp real/* | tee -a "$GITHUB_STEP_SUMMARY"
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - run: sh .github/rattle.sh windows.zip
+      - run: cargo-rattle build --release
+      - run: cd tools && cargo-rattle build --release --bin corpus
+      - run: tools/target/release/corpus.exe run target/release/clamp.exe corpus/evil
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: target/release/clamp.exe
