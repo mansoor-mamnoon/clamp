@@ -5,11 +5,11 @@ pub mod Paths
 
 from std.List use append-nil, append_assoc
 from Rattle.core.specs.Lemmas.Auto use auto
-from Rattle.clamp_core.crate.proofs.Paths use add-segment, inside-of, target-inside
+from Rattle.clamp_core.crate.proofs.Paths use add-segment, get-segment, inside-of, target-inside
 from Prim.Native.Nat use ◌-◌, ◌≤◌
 from native.List use length
-from Rattle.clamp_core.specs use AllSegments
-from Rattle.clamp_core.crate.needs use links-resolve-returns-clause-inside-goal, path-safe_path-returns-clause-inside-goal
+from Rattle.clamp_core.specs use AllSegments, IsSegment
+from Rattle.clamp_core.crate.needs use links-resolve-returns-clause-inside-goal, path-safe_path-returns-clause-inside-goal, path-segment-returns-goal
 
 pub ruleset default_tactic = (auto, add-segment, append-nil, append_assoc)
 
@@ -25,3 +25,9 @@ links-resolve-returns-clause-inside known it is folder =
     let ups : it.ups ≤ length known.args.link.now - 1 =
       grind_qf only (known.follow-2.ensures.value, is, known.len.ensures.value, known.names.ensures.same, known.len-depth.ensures.value) in
     target-inside folder known.args.link.now it.down it.ups safe down ups
+
+pub path-segment-returns {𝓁} : path-segment-returns-goal {𝓁}
+path-segment-returns known =
+    let found : IsSegment known.element-names.value =
+      get-segment known.args.names.now known.args.i known.element-names.value known.requires.safe known.element-names.is in
+    grind_qf only (found, known.as_slice.ensures.value)

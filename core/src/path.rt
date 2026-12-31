@@ -28,6 +28,7 @@ const MOST_BYTES: usize = 4095;
 pub struct SafePath {
     names: Vec<Vec<u8>>,
     ghost safe: { specs.AllSegments names },
+    ghost some: { 1 ≤ length names },
 }
 
 impl Model for SafePath {
@@ -40,9 +41,19 @@ impl SafePath {
     pub fn names(&self) -> &[Vec<u8>]
         ensures same { result.now ≡ self.now }
         ensures safe { specs.AllSegments result.now }
+        ensures some { 1 ≤ length result.now }
     {
         self.names.as_slice()
     }
+}
+
+/// One name of a path, with the proof that it is one safe name. The functions that touch the file system ask for it.
+pub fn segment(names: &[Vec<u8>], i: usize) -> &[u8]
+    requires safe { specs.AllSegments names.now }
+    requires bound { i < length names.now }
+    ensures { specs.IsSegment result.now }
+{
+    names[i].as_slice()
 }
 
 /// [G1] Turns an entry's name into a path that stays inside the target folder, or says why it can't.

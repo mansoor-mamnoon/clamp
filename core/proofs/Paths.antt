@@ -14,6 +14,17 @@ pub add-segment : (path : List (List ℕ)) (name : List ℕ)
 add-segment [] name _ good = (good, tt)
 add-segment (x ∷ path) name safe good = (safe.0, add-segment path name safe.1 good)
 
+-- Each name of a safe path is a safe name.
+pub get-segment : (path : List (List ℕ)) (i : ℕ) (name : List ℕ)
+    → AllSegments path → get_elem? path i ≡ Some name → IsSegment name
+get-segment [] _ _ _ found = absurd grind
+get-segment (x ∷ path) zero name safe found =
+    let same : x ≡ name = grind in
+    subst IsSegment same safe.0
+get-segment (x ∷ path) (suc i) name safe found =
+    let further : get_elem? path i ≡ Some name = grind in
+    get-segment path i name safe.1 further
+
 -- `is_name` tells the truth.
 same-name : (one other : List ℕ) → is_name one other ≡ true → one ≡ other
 same-name [] [] _ = refl
