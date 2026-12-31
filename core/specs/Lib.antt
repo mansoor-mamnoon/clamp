@@ -2,8 +2,9 @@
 -- A name is a list of bytes (numbers). 46 is '.', 47 is '/', 92 is '\', 58 is ':', 32 is a space.
 
 from Prim.Native.Nat use suc, zero
+from Rattle.clamp_core.types use unpack-Content as Content
 from RattleGenerated.Prelude use
-    Bool, List, None, Option, Some, [], cond, eqb, false, length, leb, true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌,
+    Bool, List, None, Option, Some, [], cond, eqb, false, length, leb, ltb, true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌,
     ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌
 
 -- Every item of a list has a property.
@@ -78,6 +79,7 @@ is_device name =
 -- One file or folder name that is safe to give to the system, on Linux, macOS and Windows.
 pub record IsSegment (name : List ℕ) : Type 0 where
   pub not_empty : name ≢ []
+  pub not_long : length name ≤ 255
   pub not_dot : name ≢ [ 46 ]
   pub not_dot_dot : name ≢ [ 46, 46 ]
   pub bytes : All IsNameByte name
@@ -103,3 +105,28 @@ walk place (name ∷ rest) = walk (step place name) rest
 -- `place` is `folder`, or lies somewhere below it.
 abbrev pub IsInside : (folder place : List (List ℕ)) → Type 0
 IsInside folder place = (below : List (List ℕ)) × (place ≡ below ++ folder)
+
+-- All names of a path but the last: the folders that an entry is in.
+abbrev pub front : List (List ℕ) → List (List ℕ)
+front [] = []
+front (_ ∷ []) = []
+front (name ∷ next ∷ rest) = name ∷ front (next ∷ rest)
+
+-- `ups` steps of '..'.
+abbrev pub climb : (place : List (List ℕ)) (ups : ℕ) → List (List ℕ)
+climb place zero = place
+climb place (suc ups) = climb (parent place) ups
+
+abbrev pub is_ascii : List ℕ → Bool
+is_ascii [] = true
+is_ascii (b ∷ rest) = ltb b 128 && is_ascii rest
+
+-- A to Z become a to z.
+abbrev pub lower : List ℕ → List ℕ
+lower [] = []
+lower (b ∷ rest) = cond (leb 65 b && leb b 90) (b + 32) b ∷ lower rest
+
+-- How many bytes an entry's content has.
+abbrev pub content_size : Content → ℕ
+content_size (Content.Stored bytes) = length bytes.now
+content_size (Content.Unpacked bytes) = length bytes
