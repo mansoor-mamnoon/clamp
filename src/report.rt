@@ -1,0 +1,342 @@
+//! What Clamp prints: a line for each refusal and a last line, or a line of JSON for each entry.
+//! docs/JSON.md describes the JSON. A change that breaks a reader has to raise `SCHEMA`.
+
+use clamp_core::entry::{Entry, Kind};
+use clamp_core::json::quote;
+use clamp_core::why::Why;
+use std::io::{self, IsTerminal};
+
+const SCHEMA: &str = "1";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Done,
+    Refused,
+    /// The rest of the archive wasn't looked at.
+    Stopped,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Job {
+    Extract,
+    Check,
+    List,
+}
+
+#[derive(Drop)]
+pub struct Report {
+    job: Job,
+    json: bool,
+    colors: bool,
+    /// The target folder as the user will know it.
+    folder: Vec<u8>,
+    out: Vec<u8>,
+    pub done: u64,
+    pub refused: u64,
+    pub is_stopped: bool,
+}
+
+const RED: &str = "\x1b[31m";
+const DIM: &str = "\x1b[2m";
+const PLAIN: &str = "\x1b[0m";
+
+impl Report {
+    #[unconfined]
+    pub fn new(job: Job, json: bool, folder: Vec<u8>) -> Report {
+        let colors = !json && io::stdout().is_terminal();
+        Report { job, json, colors, folder, out: Vec::new(), done: 0, refused: 0, is_stopped: false }
+    }
+
+    fn say(&mut self, text: &str) {
+        self.out.extend_from_slice(text.as_bytes());
+    }
+
+    fn color(&mut self, color: &str) {
+        if self.colors {
+            self.say(color);
+        }
+    }
+
+    fn number(&mut self, n: u64) {
+        let text = n.to_string();
+        self.say(&text);
+    }
+
+    #[unconfined]
+    fn end_line(&mut self) {
+        self.out.push(b'\n');
+        if self.out.len() >= 1 << 16 {
+            self.flush();
+        }
+    }
+
+    /// What wasn't printed yet.
+    pub fn text(&self) -> &[u8] {
+        self.out.as_slice()
+    }
+
+    #[unconfined]
+    pub fn flush(&mut self) {
+        let _ = io::write_all(1, &self.out);
+        self.out.clear();
+    }
+
+    #[unconfined]
+    pub fn entry(&mut self, entry: &Entry, state: State, why: Option<Why>) {
+        match state {
+            State::Done => self.done = self.done.saturating_add(1),
+            _ => self.refused = self.refused.saturating_add(1),
+        }
+        if self.json {
+            let status = match state {
+                State::Done => "ok",
+                State::Refused => "refused",
+                State::Stopped => "stopped",
+            };
+            return self.json_entry(entry, status, why);
+        }
+        let Some(why) = why else {
+            return;
+        };
+        self.color(RED);
+        self.say(if state == State::Stopped { "stopped  " } else { "refused  " });
+        self.color(PLAIN);
+        self.name(entry, 34);
+        self.say("  ");
+        self.reason(why, 30);
+        self.end_line();
+    }
+
+    /// The reason, and the guarantee behind it.
+    fn reason(&mut self, why: Why, width: usize) {
+        let (text, id) = (why.text(), why.guarantee());
+        self.say(text);
+        if id.len() > 0 {
+            self.spaces(width.saturating_sub(text.len()));
+            self.color(DIM);
+            self.say("  [");
+            self.say(id);
+            self.say("]");
+            self.color(PLAIN);
+        }
+    }
+
+    fn spaces(&mut self, count: usize) {
+        for _i in 0..count {
+            self.out.push(b' ');
+        }
+    }
+
+    /// An entry's name, and where it points if it is a link, filled up to `width` characters.
+    fn name(&mut self, entry: &Entry, width: usize) {
+        let before = self.out.len();
+        show(&mut self.out, &entry.name);
+        if entry.target.len() > 0 && (entry.kind == Kind::Symlink || entry.kind == Kind::Hardlink) {
+            self.say(" -> ");
+            show(&mut self.out, &entry.target);
+        }
+        let mut length = 0usize;
+        for &b in &self.out[before.min(self.out.len())..] {
+            // This counts characters, since only the first byte of each isn't 0b10xx_xxxx.
+            if b & 0xc0 != 0x80 {
+                length = length.saturating_add(1);
+            }
+        }
+        self.spaces(width.saturating_sub(length));
+    }
+
+    #[unconfined]
+    fn json_entry(&mut self, entry: &Entry, status: &str, why: Option<Why>) {
+        self.say("{\"schema\":");
+        self.say(SCHEMA);
+        self.say(",\"type\":\"entry\",\"name\":");
+        quote(&mut self.out, &entry.name);
+        self.say(",\"kind\":\"");
+        self.say(kind_name(entry.kind));
+        self.say("\",\"size\":");
+        self.number(entry.size);
+        self.say(",\"packed\":");
+        self.number(entry.packed as u64);
+        if entry.target.len() > 0 {
+            self.say(",\"target\":");
+            quote(&mut self.out, &entry.target);
+        }
+        self.say(",\"status\":\"");
+        self.say(status);
+        self.say("\"");
+        self.json_why(why);
+        self.say("}");
+        self.end_line();
+    }
+
+    fn json_why(&mut self, why: Option<Why>) {
+        if let Some(why) = why {
+            self.say(",\"code\":\"");
+            self.say(why.code());
+            self.say("\",\"reason\":\"");
+            self.say(why.text());
+            self.say("\"");
+            if why.guarantee().len() > 0 {
+                self.say(",\"guarantee\":\"");
+                self.say(why.guarantee());
+                self.say("\"");
+            }
+        }
+    }
+
+    /// A line of `clamp ls`.
+    #[unconfined]
+    pub fn listed(&mut self, entry: &Entry, why: Option<Why>) {
+        self.done = self.done.saturating_add(1);
+        if why.is_some() {
+            self.refused = self.refused.saturating_add(1);
+        }
+        if self.json {
+            return self.json_entry(entry, if why.is_some() { "refused" } else { "ok" }, why);
+        }
+        let size = entry.size.to_string();
+        self.spaces(12usize.saturating_sub(size.len()));
+        self.say(&size);
+        let ratio = if entry.packed == 0 { 1 } else { (entry.size / entry.packed as u64).max(1) };
+        let ratio = ratio.to_string();
+        self.spaces(7usize.saturating_sub(ratio.len()));
+        self.say(&ratio);
+        self.say("x  ");
+        match why {
+            Some(why) => {
+                self.name(entry, 34);
+                self.say("  ");
+                self.color(RED);
+                self.reason(why, 30);
+                self.color(PLAIN);
+            }
+            None => self.name(entry, 0),
+        }
+        self.end_line();
+    }
+
+    /// The archive as a whole is refused, and nothing was written.
+    #[unconfined]
+    pub fn whole(&mut self, why: Why) {
+        self.is_stopped = true;
+        if self.json {
+            return self.json_summary(0, Some(why));
+        }
+        self.color(RED);
+        self.say("refused  ");
+        self.color(PLAIN);
+        self.say("the whole archive: ");
+        self.reason(why, 0);
+        self.end_line();
+        self.say("Nothing was written.");
+        self.end_line();
+    }
+
+    /// A limit was reached, so the rest of the archive wasn't looked at.
+    #[unconfined]
+    pub fn stop(&mut self, why: Why, written: u64) {
+        self.is_stopped = true;
+        if self.json {
+            return self.json_summary(written, Some(why));
+        }
+        self.last_line(written, "stopped there");
+    }
+
+    #[unconfined]
+    pub fn finish(&mut self, written: u64) {
+        if self.json {
+            return self.json_summary(written, None);
+        }
+        self.last_line(written, "");
+    }
+
+    /// This says what was not done, since that is the point of Clamp.
+    #[unconfined]
+    fn last_line(&mut self, written: u64, end: &str) {
+        let is_check = self.job != Job::Extract;
+        self.say(if is_check { "checked " } else { "extracted " });
+        let count = if is_check { self.done.saturating_add(self.refused) } else { self.done };
+        self.number(count);
+        self.say(if count == 1 { " entry" } else { " entries" });
+        if !is_check {
+            self.say(" (");
+            self.number(written);
+            self.say(" bytes)");
+        }
+        self.say(if is_check { ", would refuse " } else { ", refused " });
+        self.number(self.refused);
+        if end.len() > 0 {
+            self.say(", ");
+            self.say(end);
+        }
+        if is_check {
+            self.say(". Nothing was written.");
+        } else {
+            self.say(". Nothing was written outside ");
+            let folder = self.folder.clone();
+            show(&mut self.out, &folder);
+            self.say("/");
+        }
+        self.end_line();
+    }
+
+    #[unconfined]
+    fn json_summary(&mut self, written: u64, why: Option<Why>) {
+        self.say("{\"schema\":");
+        self.say(SCHEMA);
+        self.say(",\"type\":\"summary\",\"job\":\"");
+        self.say(match self.job {
+            Job::Extract => "extract",
+            Job::Check => "check",
+            Job::List => "list",
+        });
+        self.say("\",\"ok\":");
+        self.number(self.done);
+        self.say(",\"refused\":");
+        self.number(self.refused);
+        self.say(",\"bytes\":");
+        self.number(written);
+        self.say(",\"complete\":");
+        self.say(if self.is_stopped { "false" } else { "true" });
+        self.json_why(why);
+        self.say("}");
+        self.end_line();
+    }
+}
+
+fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::File => "file",
+        Kind::Folder => "folder",
+        Kind::Symlink => "symlink",
+        Kind::Hardlink => "hardlink",
+        Kind::Special => "special",
+        Kind::Unknown => "unknown",
+    }
+}
+
+/// Writes a name so that it can't do anything to a terminal: control characters, and those that turn the direction
+/// of text around, are shown as `\u{..}`, and bytes that are no text as U+FFFD.
+pub fn show(out: &mut Vec<u8>, name: &[u8]) {
+    let text = String::from_utf8_lossy(name);
+    for c in text.chars() {
+        let code = c as u32;
+        let is_hidden = code < 0x20
+            || 0x7f <= code && code < 0xa0
+            || 0x200b <= code && code <= 0x200f
+            || 0x2028 <= code && code <= 0x202e
+            || 0x2060 <= code && code <= 0x206f
+            || code == 0xfeff;
+        if is_hidden {
+            out.extend_from_slice(b"\\u{");
+            for i in 0..4u32 {
+                let digit = (code >> (12 - 4 * i) & 15) as u8;
+                out.push(if digit < 10 { b'0' + digit } else { b'a' + (digit - 10) });
+            }
+            out.push(b'}');
+        } else {
+            let mut buffer = [0; 4];
+            out.extend_from_slice(c.encode_utf8(&mut buffer).as_bytes());
+        }
+    }
+}
