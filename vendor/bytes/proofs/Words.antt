@@ -1,0 +1,275 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Numbers as little-endian bytes.
+
+from Prim.Native.Nat use bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.bytes.specs use Loaded, paste
+from Rattle.core.specs.Numbers.Simd use bitmask
+from Rattle.format.specs.Bits use bits, from_lsb
+from Rattle.format.specs.Bytes use little_endian
+from Rattle.lemmas.specs.Base use
+    digits_lt, div-pow-suc, field_of, get_or-drop, get_or-take, mod-lt, mod-mod-pow, mod_low,
+    mod-mul, pow-suc, pow_pos, shl_whole, shr-shr, shr_high, take-take, ◌≢◌
+from Rattle.lemmas.specs.BitLaws use Bytes, from_lsb-lsb
+from Rattle.lemmas.specs.LittleEndian use
+    bits-little_endian, little_endian-Bytes, take-little_endian
+from native.Bits use
+    bit_or_comm, bit_xor-div-two-pow, bit_xor-eq-zero_iff, bit_xor-mod-two-pow, mul-two-pow-bit_or
+from native.Bool use eqb
+from native.List use
+    drop, drop-drop, get_elem?, get_or, length, take, take-add, take-append-drop
+from native.Nat use
+    div-add-mod', div-eq_of_lt, div-lt_iff_lt-mul, div-one, mod-eq_of_lt, pos_of_ne-zero, pow-add,
+    suc-ne-zero, zero-mod
+from std.List use List, [], zip_with, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+split :
+    (m n v : ℕ) → little_endian (m + n) v ≡ little_endian m v ++ little_endian n (v / 2 ^ (m * 8))
+split zero n v = ap₂ little_endian omega omega
+split (suc m) n v =
+    let more : suc m + n ≡ suc (m + n) = omega in
+    let shift : v / 256 / 2 ^ (m * 8) ≡ v / 2 ^ (suc m * 8) =
+      shr-shr v 8 (m * 8) ∙ ap (λ k. v / 2 ^ k) omega in
+    rw (more, ← shift) (ap (λ rest. v % 256 ∷ rest) (split m n (v / 256)))
+
+low_part : (n v : ℕ) → little_endian n (v % 2 ^ (n * 8)) ≡ little_endian n v
+low_part zero v = refl
+low_part (suc n) v =
+    let width : suc n * 8 ≡ n * 8 + 8 = omega in
+    rw width (
+      ap₂ ◌∷◌ (mod-mod-pow v 8 (n * 8 + 8) omega)
+        (ap (little_endian n) (field_of v (n * 8) 8) ∙ low_part n (v / 256)))
+
+-- ---- loads
+
+pub one_byte : (xs : List ℕ) (i x : ℕ)
+    → get_elem? xs i ≡ some x
+    → x < 256
+    → little_endian 1 x ≡ take 1 (drop i xs)
+one_byte [] i x found small = absurd grind
+one_byte (y ∷ xs) zero x found small = grind
+one_byte (y ∷ xs) (suc i) x found small = one_byte xs i x found small
+
+pub halves : (n low high : ℕ) (xs : List ℕ)
+    → low < 2 ^ (n * 8)
+    → high < 2 ^ (n * 8)
+    → little_endian n low ≡ take n xs
+    → little_endian n high ≡ take n (drop n xs)
+    → Loaded (n + n) (bit_or low (high * 2 ^ (n * 8) % 2 ^ ((n + n) * 8))) xs
+halves n low high xs small tall first second =
+    let k = n * 8 in
+    let width : (n + n) * 8 ≡ k + k = omega in
+    let v = high * 2 ^ k + low in
+    let sum : bit_or low (high * 2 ^ k % 2 ^ ((n + n) * 8)) ≡ v =
+      ap (bit_or low) (shl_whole high k k ((n + n) * 8) tall omega)
+      ∙ bit_or_comm low (high * 2 ^ k)
+      ∙ mul-two-pow-bit_or k high low small in
+    let fits : v < 2 ^ ((n + n) * 8) = rw width (omega (digits_lt tall small, pow-add 2 k k)) in
+    let value : little_endian (n + n) v ≡ take (n + n) xs =
+      split n n v
+      ∙ ap₂ ◌++◌ (sym (low_part n v) ∙ ap (little_endian n) (mod_low high k low small) ∙ first)
+          (ap (little_endian n) (shr_high high k low small) ∙ second)
+      ∙ sym (take-add n n xs) in
+    rw sum (record {
+      value = value;
+      number =
+          sym (from_lsb-lsb ((n + n) * 8) v ∙ mod-eq_of_lt fits)
+          ∙ ap from_lsb (sym (bits-little_endian (n + n) v) ∙ ap bits value);
+      bytes = subst Bytes value (little_endian-Bytes (n + n) v);
+    })
+
+-- ---- copies
+
+pub copied : (n from to : ℕ) (old middle new chunk : List ℕ)
+    → chunk ≡ take n (drop from old)
+    → length chunk ≡ n
+    → middle ≡ take from old ++ chunk ++ drop (from + n) old
+    → new ≡ take to middle ++ chunk ++ drop (to + n) middle
+    → new ≡ paste to old (take n (drop from old))
+copied n from to old middle new chunk read long kept written =
+    grind_qf (take-add from n old, take-append-drop (from + n) old)
+
+-- ---- matches
+
+low_bytes : (k n v : ℕ) → k ≤ n → take k (little_endian n v) ≡ little_endian k (v % 2 ^ (k * 8))
+low_bytes k n v h = take-little_endian k n v h ∙ sym (low_part k v)
+
+pub equal_low_bytes : (n a b zeros : ℕ)
+    → zeros ≤ n * 8
+    → bit_xor a b % 2 ^ zeros ≡ 0
+    → take (zeros / 8) (little_endian n a) ≡ take (zeros / 8) (little_endian n b)
+equal_low_bytes n a b zeros few e =
+    let k = zeros / 8 in
+    let none : bit_xor (a % 2 ^ (k * 8)) (b % 2 ^ (k * 8)) ≡ 0 =
+      sym (bit_xor-mod-two-pow (k * 8) a b)
+      ∙ sym (mod-mod-pow (bit_xor a b) (k * 8) zeros omega)
+      ∙ rw e (zero-mod (2 ^ (k * 8))) in
+    low_bytes k n a omega
+    ∙ ap (little_endian k) ((bit_xor-eq-zero_iff _ _).0 none)
+    ∙ sym (low_bytes k n b omega)
+
+pub longer_match : (len more n : ℕ) (xs ys : List ℕ)
+    → more ≤ n
+    → take len xs ≡ take len ys
+    → take more (take n (drop len xs)) ≡ take more (take n (drop len ys))
+    → take (len + more) xs ≡ take (len + more) ys
+longer_match len more n xs ys h before after =
+    take-add len more xs
+    ∙ ap₂ ◌++◌ before (sym (take-take more n _ h) ∙ after ∙ take-take more n _ h)
+    ∙ sym (take-add len more ys)
+
+pub two_matches : (first n second a b : ℕ) (xs : List ℕ)
+    → take first (drop a xs) ≡ take first (drop b xs)
+    → take second (drop a (drop n xs)) ≡ take second (drop b (drop n xs))
+    → first ≡ n
+    → take (n + second) (drop a xs) ≡ take (n + second) (drop b xs)
+two_matches first n second a b xs before after whole = grind (take-add, drop-drop)
+
+odd : (n : ℕ) → 1 % 2 ^ suc n ≡ 0 → ⊥
+odd n e = omega (mod-mod-pow 1 1 (suc n) omega)
+
+pub byte_at : (n v k : ℕ)
+    → k < n
+    → get_or (little_endian n v) k 0 ≡ v / 2 ^ (k * 8) % 256
+unfolding little_endian
+byte_at zero v k h = absurd omega
+byte_at (suc n) v zero h = ap (λ (m : ℕ). m % 256) (sym (div-one v))
+byte_at (suc n) v (suc k) h =
+    let shift : 8 + k * 8 ≡ suc k * 8 = omega in
+    byte_at n (v / 256) k (omega h)
+    ∙ ap (λ (q : ℕ). q % 256) (shr-shr v 8 (k * 8) ∙ ap (λ (m : ℕ). v / 2 ^ m) shift)
+
+pub byte_xor : (n a b k : ℕ)
+    → k < n
+    → get_or (little_endian n (bit_xor a b)) k 0
+      ≡ bit_xor (get_or (little_endian n a) k 0) (get_or (little_endian n b) k 0)
+byte_xor n a b k h =
+    byte_at n (bit_xor a b) k h
+    ∙ ap (λ (x : ℕ). x % 256) (bit_xor-div-two-pow (k * 8) a b)
+    ∙ bit_xor-mod-two-pow 8 (a / 2 ^ (k * 8)) (b / 2 ^ (k * 8))
+    ∙ ap₂ (λ x y. bit_xor x y) (sym (byte_at n a k h)) (sym (byte_at n b k h))
+
+pub byte_nonzero : (v zeros : ℕ)
+    → v % 2 ^ zeros ≡ 0
+    → v / 2 ^ zeros % 2 ≡ 1
+    → v / 2 ^ ((zeros / 8) * 8) % 256 ≢ 0
+byte_nonzero v zeros low bit = λ same.
+    let k = zeros / 8 in
+    let r = zeros % 8 in
+    let h8 : r < 8 = mod-lt zeros omega in
+    let split : zeros ≡ k * 8 + r = sym (div-add-mod' zeros 8) in
+    let q = v / 2 ^ (k * 8) in
+    let e : v / 2 ^ zeros ≡ q / 2 ^ r =
+      ap (λ (m : ℕ). v / 2 ^ m) split ∙ sym (shr-shr v (k * 8) r) in
+    let bit' : q / 2 ^ r % 2 ≡ 1 = rw e at bit in
+    let low' : q % 2 ^ 8 ≡ 0 = same in
+    let zero : q % 2 ^ (1 + r) ≡ 0 =
+      sym (mod-mod-pow q (1 + r) 8 (omega h8))
+      ∙ ap (λ (m : ℕ). m % 2 ^ (1 + r)) low'
+      ∙ mod-eq_of_lt (pow_pos (1 + r)) in
+    let parity : q / 2 ^ r % 2 ≡ 0 =
+      sym (field_of q 1 r)
+      ∙ ap (λ (m : ℕ). m / 2 ^ r) zero
+      ∙ div-eq_of_lt (pow_pos r) in
+    absurd (suc-ne-zero 0 (sym bit' ∙ parity))
+
+pub byte_diff : (n a b zeros : ℕ)
+    → zeros < n * 8
+    → bit_xor a b % 2 ^ zeros ≡ 0
+    → bit_xor a b / 2 ^ zeros % 2 ≡ 1
+    → get_or (little_endian n a) (zeros / 8) 0
+      ≢ get_or (little_endian n b) (zeros / 8) 0
+byte_diff n a b zeros few low bit =
+    let k = zeros / 8 in
+    let inside : k < n =
+      (div-lt_iff_lt-mul {k = 8} {x = zeros} {y = n} omega).1 few in
+    λ same.
+      let x = get_or (little_endian n a) k 0 in
+      let y = get_or (little_endian n b) k 0 in
+      let zero_byte : get_or (little_endian n (bit_xor a b)) k 0 ≡ 0 =
+        byte_xor n a b k inside ∙ (bit_xor-eq-zero_iff x y).1 same in
+      let is_zero : bit_xor a b / 2 ^ (k * 8) % 256 ≡ 0 =
+        sym (byte_at n (bit_xor a b) k inside) ∙ zero_byte in
+      byte_nonzero (bit_xor a b) zeros low bit is_zero
+
+pub load_byte : (xs : List ℕ) (i n v : ℕ)
+    → Loaded n v xs
+    → i < n
+    → get_or xs i 0 ≡ get_or (little_endian n v) i 0
+load_byte xs i n v loaded inside =
+    sym (get_or-take n xs i 0 inside)
+    ∙ ap (λ (l : List ℕ). get_or l i 0) (sym loaded.value)
+
+pub take_byte : (xs : List ℕ) (n i : ℕ) (ys : List ℕ)
+    → ys ≡ take n xs
+    → i < n
+    → get_or xs i 0 ≡ get_or ys i 0
+take_byte xs n i ys e inside =
+    sym (get_or-take n xs i 0 inside)
+    ∙ ap (λ (l : List ℕ). get_or l i 0) (sym e)
+
+pub get_or_drop_add : (xs : List ℕ) (at k i : ℕ)
+    → get_or (drop (at + k) xs) i 0 ≡ get_or (drop at xs) (k + i) 0
+get_or_drop_add xs at k i =
+    ap (λ (l : List ℕ). get_or l i 0) (sym (drop-drop k at xs))
+    ∙ get_or-drop k (drop at xs) i 0
+
+pub lane_head_eq : (x y : ℕ) (xs ys : List ℕ)
+    → (bitmask (zip_with eqb (x ∷ xs) (y ∷ ys)) + 1) % 2 ≡ 0
+    → (x ≡ y)
+      × ((bitmask (zip_with eqb (x ∷ xs) (y ∷ ys)) + 1) / 2
+          ≡ bitmask (zip_with eqb xs ys) + 1)
+unfolding zip_with
+lane_head_eq x y xs ys even = grind_qf only even
+
+pub lane_head_ne : (x y : ℕ) (xs ys : List ℕ)
+    → (bitmask (zip_with eqb (x ∷ xs) (y ∷ ys)) + 1) % 2 ≡ 1
+    → x ≢ y
+unfolding zip_with
+lane_head_ne x y xs ys odd = λ same. grind_qf only (same, odd)
+
+pub lane_diff : (n : ℕ) (xs ys : List ℕ)
+    → n < length xs
+    → n < length ys
+    → (bitmask (zip_with eqb xs ys) + 1) % 2 ^ n ≡ 0
+    → (bitmask (zip_with eqb xs ys) + 1) / 2 ^ n % 2 ≡ 1
+    → get_or xs n 0 ≢ get_or ys n 0
+lane_diff zero [] ys hx hy low bit = absurd omega
+lane_diff zero (x ∷ xs) [] hx hy low bit = absurd omega
+lane_diff zero (x ∷ xs) (y ∷ ys) hx hy low bit = λ same.
+    lane_head_ne x y xs ys (rw (div-one _) at bit) same
+lane_diff (suc k) [] ys hx hy low bit = absurd omega
+lane_diff (suc k) (x ∷ xs) [] hx hy low bit = absurd omega
+lane_diff (suc k) (x ∷ xs) (y ∷ ys) hx hy low bit = λ same.
+    let v = bitmask (zip_with eqb (x ∷ xs) (y ∷ ys)) + 1 in
+    let even : v % 2 ≡ 0 =
+      sym (mod-mod-pow v 1 (suc k) omega)
+      ∙ ap (λ (m : ℕ). m % 2) low
+      ∙ mod-eq_of_lt {m = 2} omega in
+    let head = lane_head_eq x y xs ys even in
+    let split : v % 2 ^ suc k ≡ (v / 2 % 2 ^ k) * 2 + v % 2 =
+      ap (λ (m : ℕ). v % m) (pow-suc 2 k) ∙ mod-mul v (pow_pos k) omega in
+    let half_low : v / 2 % 2 ^ k ≡ 0 = omega (low, even, split) in
+    let low' : (bitmask (zip_with eqb xs ys) + 1) % 2 ^ k ≡ 0 =
+      rw head.1 at half_low in
+    let bit' : (bitmask (zip_with eqb xs ys) + 1) / 2 ^ k % 2 ≡ 1 =
+      rw head.1 at (rw (div-pow-suc v k) at bit) in
+    lane_diff k xs ys (omega hx) (omega hy) low' bit' same
+
+pub equal_lanes : (n : ℕ) (xs ys : List ℕ)
+    → (bitmask (zip_with eqb xs ys) + 1) % 2 ^ n ≡ 0
+    → (n ≤ length xs) × (take n xs ≡ take n ys)
+unfolding zip_with
+equal_lanes zero _ _ _ = (omega, refl)
+equal_lanes (suc n) [] _ e = absurd (odd n e)
+equal_lanes (suc n) (_ ∷ _) [] e = absurd (odd n e)
+equal_lanes (suc n) (x ∷ xs) (y ∷ ys) e =
+    let v = bitmask (zip_with eqb (x ∷ xs) (y ∷ ys)) + 1 in
+    let width : suc n ≡ n + 1 = omega in
+    let even : v % 2 ≡ 0 = sym (mod-mod-pow v 1 (suc n) omega) ∙ rw e in
+    let half : (x ≡ y) × (v / 2 ≡ bitmask (zip_with eqb xs ys) + 1) = grind_qf only even in
+    let rest = equal_lanes n xs ys (rw (← half.1) (sym (field_of v n 1) ∙ rw (← width, e))) in
+    (omega rest.0, ap₂ ◌∷◌ half.0 rest.1)
