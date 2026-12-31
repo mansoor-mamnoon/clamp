@@ -1,0 +1,146 @@
+//! Why an entry is refused: in a few words, and by which guarantee.
+
+use crate::entry::Damage;
+use crate::links::BadTarget;
+use crate::path::BadName;
+
+#[derive(Clone, Copy)]
+pub enum Why {
+    Name(BadName),
+    Target(BadTarget),
+    /// Links are off, which is the default.
+    IsLink,
+    /// A hard link to something that this archive hasn't put there.
+    NoSuchFile,
+    Special,
+    Unknown,
+    Clash,
+    Encrypted,
+    UnknownPacking,
+    Damaged(Damage),
+    /// It would write more than `--max-size`.
+    OverLimit,
+    /// It would unpack to more than `--max-ratio` times its packed size.
+    OverRatio,
+    TooManyFiles,
+    /// It unpacks to more or fewer bytes than it says.
+    WrongSize,
+    /// Something is there already. Clamp never writes over a file.
+    Exists,
+    /// A folder on the way is a link or a file.
+    NotFolder,
+    /// The system said no.
+    Failed,
+}
+
+impl Why {
+    /// The guarantee behind the refusal, or nothing if it comes from no guarantee.
+    pub fn guarantee(self) -> &'static str {
+        match self {
+            Why::Name(bad) => match bad {
+                BadName::LastDot | BadName::LastSpace | BadName::Device => "G5",
+                _ => "G1",
+            },
+            Why::Target(_) | Why::IsLink | Why::NoSuchFile | Why::Special | Why::NotFolder => "G4",
+            Why::Clash => "G5",
+            Why::OverLimit | Why::OverRatio | Why::TooManyFiles | Why::WrongSize => "G2",
+            Why::Damaged(damage) => match damage {
+                Damage::Overlap | Damage::TooLarge => "G2",
+                _ => "G3",
+            },
+            _ => "",
+        }
+    }
+
+    /// A stable name for `--json`.
+    pub fn code(self) -> &'static str {
+        match self {
+            Why::Name(bad) => match bad {
+                BadName::Nothing => "empty-name",
+                BadName::TooLong => "name-too-long",
+                BadName::Absolute => "absolute-path",
+                BadName::Leaves => "leaves-folder",
+                BadName::Backslash => "backslash",
+                BadName::Colon => "colon",
+                BadName::Nul => "nul-byte",
+                BadName::LastDot => "trailing-dot",
+                BadName::LastSpace => "trailing-space",
+                BadName::Device => "windows-device",
+            },
+            Why::Target(_) => "link-target",
+            Why::IsLink => "link",
+            Why::NoSuchFile => "link-to-nothing",
+            Why::Special => "special-file",
+            Why::Unknown => "unknown-kind",
+            Why::Clash => "name-clash",
+            Why::Encrypted => "encrypted",
+            Why::UnknownPacking => "unknown-packing",
+            Why::Damaged(_) => "damaged",
+            Why::OverLimit => "max-size",
+            Why::OverRatio => "max-ratio",
+            Why::TooManyFiles => "max-files",
+            Why::WrongSize => "wrong-size",
+            Why::Exists => "exists",
+            Why::NotFolder => "not-a-folder",
+            Why::Failed => "system",
+        }
+    }
+
+    pub fn text(self) -> &'static str {
+        match self {
+            Why::Name(bad) => name_text(bad),
+            Why::Target(bad) => match bad {
+                BadTarget::Nothing => "link points nowhere",
+                BadTarget::Absolute | BadTarget::Leaves => "link points outside the folder",
+                BadTarget::UpAfterDown => "link goes down and up again",
+                BadTarget::TooLong => "link target too long",
+                BadTarget::Name(_) => "link target has a bad name",
+            },
+            Why::IsLink => "is a link",
+            Why::NoSuchFile => "links to no extracted file",
+            Why::Special => "is a device or pipe",
+            Why::Unknown => "unsupported tar entry",
+            Why::Clash => "same file as another entry",
+            Why::Encrypted => "encrypted, not supported",
+            Why::UnknownPacking => "unsupported compression",
+            Why::Damaged(damage) => damage_text(damage),
+            Why::OverLimit => "over the size limit",
+            Why::OverRatio => "expands too much",
+            Why::TooManyFiles => "too many entries",
+            Why::WrongSize => "size is not as stated",
+            Why::Exists => "already exists",
+            Why::NotFolder => "path goes through a non-folder",
+            Why::Failed => "system error",
+        }
+    }
+}
+
+fn name_text(bad: BadName) -> &'static str {
+    match bad {
+        BadName::Nothing => "has no name",
+        BadName::TooLong => "name is too long",
+        BadName::Absolute => "absolute path",
+        BadName::Leaves => "leaves the target folder",
+        BadName::Backslash => "backslash in name",
+        BadName::Colon => "colon in name",
+        BadName::Nul => "NUL byte in name",
+        BadName::LastDot => "name ends in a dot",
+        BadName::LastSpace => "name ends in a space",
+        BadName::Device => "Windows device name",
+    }
+}
+
+pub fn damage_text(damage: Damage) -> &'static str {
+    match damage {
+        Damage::Truncated => "cut short",
+        Damage::UnknownFormat => "not a zip, tar or gzip",
+        Damage::BadHeader => "damaged header",
+        Damage::BadNumber => "impossible number in header",
+        Damage::BadChecksum => "wrong checksum",
+        Damage::BadData => "damaged data",
+        Damage::HeadersDiffer => "its two headers disagree",
+        Damage::Overlap => "entries overlap, a zip bomb",
+        Damage::TooLarge => "over the size limit",
+        Damage::Split => "split archive",
+    }
+}
