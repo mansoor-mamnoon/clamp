@@ -1,0 +1,47 @@
+//! G5: no two entries may be one file on a system that ignores case or Unicode form.
+
+use std::collections::BTreeMap;
+
+use crate::fold;
+use crate::path::SafePath;
+
+/// The paths of the entries so far, and of the folders that they are in.
+#[derive(Drop)]
+pub struct Taken {
+    /// From a path's key to the path itself, and whether it is a folder.
+    paths: BTreeMap<Vec<u8>, (Vec<u8>, bool)>,
+}
+
+impl Taken {
+    pub fn new() -> Taken {
+        Taken { paths: BTreeMap::new() }
+    }
+
+    /// [G5] Takes an entry's path. The answer is `false` if the path, or a folder on the way to it, was taken already,
+    /// unless both are folders with the same spelling.
+    pub fn take(&mut self, path: &SafePath, is_folder: bool) -> bool {
+        let names = path.names();
+        let (mut key, mut spelled) = (Vec::new(), Vec::new());
+        for i in 0..names.len() {
+            if i > 0 {
+                key.push(b'/');
+                spelled.push(b'/');
+            }
+            key.extend_from_slice(&fold::key(&names[i]));
+            spelled.extend_from_slice(&names[i]);
+            let is_last = i + 1 == names.len();
+            if !self.take_one(&key, &spelled, is_folder || !is_last) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn take_one(&mut self, key: &Vec<u8>, spelled: &Vec<u8>, is_folder: bool) -> bool {
+        if let Some((before, was_folder)) = self.paths.get(key.as_slice()) {
+            return is_folder && *was_folder && before.as_slice() == spelled.as_slice();
+        }
+        self.paths.insert(key.as_slice().to_vec(), (spelled.as_slice().to_vec(), is_folder));
+        true
+    }
+}
