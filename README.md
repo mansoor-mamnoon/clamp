@@ -1,15 +1,17 @@
 <p align="center"><picture><img src="docs/img/logo.svg" alt="clamp" width="300"></picture></p>
 
-**Extract zip and tar files from strangers (and from your AI agent) without trusting them. Every safety rule is a proof you can read.**
+<p align="center"><b>A safe <code>unzip</code> and <code>untar</code> for files you don't trust.</b><br>Every safety rule is a proof you can read.</p>
 
-It's `unzip`, but a malicious archive can't write outside the folder you chose, can't fill your disk, and can't crash the reader. Those rules aren't only tested. They are proved, for every possible archive.
+<p align="center"><a href="docs/demo/demo.mp4"><img src="docs/demo/demo.gif" width="900" alt="A terminal: one curl command installs clamp. 'clamp check holiday-photos.zip' refuses a file that would replace .bashrc and a link that points outside. 'clamp x holiday-photos.zip' extracts the three photos and nothing else."></a></p>
 
-```console
-$ clamp x evil.tar
-refused  ../../home/demo/.bashrc             leaves the target folder        [G1]
-refused  link -> /etc                        link points outside the folder  [G4]
-extracted 3 entries (15 bytes), refused 2. Nothing was written outside ./evil/
+```sh
+curl -fsSL https://raw.githubusercontent.com/mansoor-mamnoon/clamp/main/install.sh | sh    # Linux
+clamp x photos.zip                                                                         # extract
 ```
+
+[Windows, Mac and Docker](#install)
+
+Clamp extracts zip, tar, tar.gz and gz files from strangers, and from your AI agent. A malicious archive can't write outside the folder you chose (Zip Slip, path traversal), can't fill your disk (zip bombs), and can't crash the reader. Those rules aren't only tested. They are proved, for every possible archive.
 
 Clamp is written in [Rattle](https://github.com/rattle-foundation/rattle), a language like Rust whose compiler checks proofs about the code. A change that breaks a rule doesn't pass `cargo-rattle prove`.
 
