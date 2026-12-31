@@ -1,0 +1,196 @@
+//! G1 and G5: from an entry's name to a path that stays inside the target folder.
+
+use std::marker::Model;
+
+/// Why a name is refused.
+#[derive(Clone, Copy)]
+pub enum BadName {
+    /// There is no name at all, as in `./`.
+    Nothing,
+    Absolute,
+    Leaves,
+    Backslash,
+    Colon,
+    Nul,
+    LastDot,
+    LastSpace,
+    Device,
+}
+
+/// A path below the target folder. Only `safe_path` and `links::resolve` make one, and every function that touches
+/// the file system takes one, so no other name can reach the system.
+#[derive(Drop)]
+pub struct SafePath {
+    names: Vec<Vec<u8>>,
+    ghost safe: { specs.AllSegments names },
+}
+
+impl Model for SafePath {
+    ghost Value = { List (List ℕ) };
+    ghost SafePath = { λ names. names };
+}
+
+impl SafePath {
+    /// The names of the folders on the way, and then the entry's own.
+    pub fn names(&self) -> &[Vec<u8>]
+        ensures same { result.now ≡ self.now }
+        ensures safe { specs.AllSegments result.now }
+    {
+        self.names.as_slice()
+    }
+}
+
+/// [G1] Turns an entry's name into a path that stays inside the target folder, or says why it can't.
+///
+/// `inside` says: wherever the target folder is, a system that walks from it along the path ends up in it or below it.
+/// `segments` says: each part of the path is a plain name. It isn't empty, "." or "..", has no '/', '\', ':' or NUL,
+/// and is no name that Windows reads as something else (G5).
+pub fn safe_path(name: &[u8]) -> Result<SafePath, BadName>
+    ensures inside { (path : _) → result ≡ Ok path → (folder : _) → specs.IsInside folder (specs.walk folder path) }
+    ensures segments { (path : _) → result ≡ Ok path → specs.AllSegments path }
+{
+    if name.len() > 0 && name[0] == b'/' {
+        return Err(BadName::Absolute);
+    }
+    let mut names = Vec::new();
+    let mut part = Vec::new();
+    for &b in name {
+        if b == b'/' {
+            add(&mut names, part)?;
+            part = Vec::new();
+        } else {
+            part.push(b);
+        }
+    }
+    add(&mut names, part)?;
+    if names.len() == 0 {
+        return Err(BadName::Nothing);
+    }
+    Ok(SafePath { names })
+}
+
+/// Adds one part of a path. Like every system, it passes over an empty part and over ".".
+fn add(names: &mut Vec<Vec<u8>>, part: Vec<u8>) -> Result<(), BadName>
+    requires { specs.AllSegments names.old }
+    ensures { specs.AllSegments names.new }
+{
+    if part.len() == 0 || part.len() == 1 && part[0] == b'.' {
+        return Ok(());
+    }
+    check_segment(&part)?;
+    names.push(part);
+    Ok(())
+}
+
+/// [G5] Is this one name safe on Linux, macOS and Windows? specs/Lib.antt has the rules, as `IsSegment`.
+pub fn check_segment(name: &[u8]) -> Result<(), BadName>
+    ensures { result ≡ Ok tt → specs.IsSegment name.now }
+{
+    if name.len() == 0 {
+        return Err(BadName::Nothing);
+    }
+    if name.len() == 2 && name[0] == b'.' && name[1] == b'.' {
+        return Err(BadName::Leaves);
+    }
+    check_bytes(name)?;
+    let last = last_byte(name);
+    if last == b'.' {
+        return Err(BadName::LastDot);
+    }
+    if last == b' ' {
+        return Err(BadName::LastSpace);
+    }
+    if is_device(name) {
+        return Err(BadName::Device);
+    }
+    Ok(())
+}
+
+fn check_bytes(name: &[u8]) -> Result<(), BadName>
+    ensures { result ≡ Ok tt → specs.All specs.IsNameByte name.now }
+{
+    let mut bad = None;
+    for &b in name {
+        if b == 0 {
+            bad = Some(BadName::Nul);
+        } else if b == b'/' {
+            bad = Some(BadName::Absolute);
+        } else if b == b'\\' {
+            bad = Some(BadName::Backslash);
+        } else if b == b':' {
+            bad = Some(BadName::Colon);
+        }
+    }
+    match bad {
+        Some(bad) => Err(bad),
+        None => Ok(()),
+    }
+}
+
+fn last_byte(name: &[u8]) -> u8
+    ensures { result ≡ specs.last name.now }
+{
+    let mut last = 0;
+    for &b in name {
+        last = b;
+    }
+    last
+}
+
+/// Does Windows read this name as a device, whatever folder it is in?
+fn is_device(name: &[u8]) -> bool
+    ensures { result ≡ specs.is_device name.now }
+{
+    names_device(b"CON", name)
+        || names_device(b"PRN", name)
+        || names_device(b"AUX", name)
+        || names_device(b"NUL", name)
+        || names_device(b"COM#", name)
+        || names_device(b"LPT#", name)
+        || names_device(b"CONIN$", name)
+        || names_device(b"CONOUT$", name)
+        || names_device(b"COM\xc2\xb9", name)
+        || names_device(b"COM\xc2\xb2", name)
+        || names_device(b"COM\xc2\xb3", name)
+        || names_device(b"LPT\xc2\xb9", name)
+        || names_device(b"LPT\xc2\xb2", name)
+        || names_device(b"LPT\xc2\xb3", name)
+}
+
+fn upper(b: u8) -> u8
+    ensures { result ≡ specs.upper b }
+{
+    if b'a' <= b && b <= b'z' { b - 32 } else { b }
+}
+
+/// A '#' in `device` stands for any digit.
+fn names_device(device: &[u8], name: &[u8]) -> bool
+    ensures { result ≡ specs.names_device device.now name.now }
+{
+    let mut rest = name;
+    for &d in device {
+        if rest.len() == 0 {
+            return false;
+        }
+        let b = rest[0];
+        if upper(b) != d && !(d == b'#' && b'0' <= b && b <= b'9') {
+            return false;
+        }
+        rest = &rest[1..];
+    }
+    ends_device(rest)
+}
+
+fn ends_device(rest: &[u8]) -> bool
+    ensures { result ≡ specs.ends_device rest.now }
+{
+    for &b in rest {
+        if b == b'.' {
+            return true;
+        }
+        if b != b' ' {
+            return false;
+        }
+    }
+    true
+}
