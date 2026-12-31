@@ -1,0 +1,134 @@
+//! What a name looks like to a file system that ignores case and Unicode form, as macOS and Windows do.
+
+use crate::tables::{FOLDS, MARKS};
+
+/// Two names that such a system takes for one have the same key. `ascii` says what that is for a name in ASCII: the
+/// name in lower case.
+pub fn key(name: &[u8]) -> Vec<u8>
+    ensures ascii { specs.is_ascii name.now ≡ true → result ≡ specs.lower name.now }
+{
+    if is_ascii(name) {
+        return lower(name);
+    }
+    match std::str::from_utf8(name) {
+        Ok(text) => fold(text),
+        // It is no text, so no system can fold more of it than its ASCII letters.
+        Err(_) => lower(name),
+    }
+}
+
+fn is_ascii(name: &[u8]) -> bool
+    ensures { result ≡ specs.is_ascii name.now }
+{
+    for &b in name {
+        if b >= 128 {
+            return false;
+        }
+    }
+    true
+}
+
+fn lower(name: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.lower name.now }
+{
+    let mut low = Vec::new();
+    for &b in name {
+        low.push(if b'A' <= b && b <= b'Z' { b + 32 } else { b });
+    }
+    low
+}
+
+fn fold(text: &str) -> Vec<u8> {
+    let mut found: Vec<u32> = Vec::new();
+    for c in text.chars() {
+        add_folded(&mut found, c as u32);
+    }
+    sort_marks(&mut found);
+    let mut key = Vec::new();
+    for &c in found.as_slice() {
+        if c < 0x80 {
+            key.push(c as u8);
+        } else {
+            // Not UTF-8, but it needs only to differ where the characters do, and from all of ASCII.
+            key.push(0x80 | (c >> 14 & 0x7f) as u8);
+            key.push(0x80 | (c >> 7 & 0x7f) as u8);
+            key.push(0x80 | (c & 0x7f) as u8);
+        }
+    }
+    key
+}
+
+fn add_folded(found: &mut Vec<u32>, c: u32) {
+    if 0xac00 <= c && c <= 0xd7a3 {
+        // A Korean syllable is two or three letters.
+        let place = c - 0xac00;
+        found.push(0x1100 + place / 588);
+        found.push(0x1161 + place % 588 / 28);
+        if place % 28 != 0 {
+            found.push(0x11a7 + place % 28);
+        }
+        return;
+    }
+    let (mut low, mut high) = (0, FOLDS.len() / 15);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        let here = three(FOLDS, middle * 15);
+        if here == c {
+            for i in 1..5usize {
+                let part = three(FOLDS, middle * 15 + i * 3);
+                if part != 0 {
+                    found.push(part);
+                }
+            }
+            return;
+        }
+        if here < c {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    found.push(c);
+}
+
+fn three(table: &[u8], at: usize) -> u32 {
+    match crate::bytes::part(table, at, 3) {
+        Some(b) => b[0] as u32 | (b[1] as u32) << 8 | (b[2] as u32) << 16,
+        None => 0,
+    }
+}
+
+fn is_mark(c: u32) -> bool {
+    if c < 0x300 {
+        return false;
+    }
+    let mut rest = MARKS;
+    while rest.len() >= 6 {
+        if three(rest, 0) <= c && c <= three(rest, 3) {
+            return true;
+        }
+        rest = &rest[6..];
+    }
+    false
+}
+
+/// Marks on one letter mean the same in some other orders, so this puts each run of them into one order.
+fn sort_marks(found: &mut Vec<u32>) {
+    let len = found.len();
+    for i in 1..len {
+        let c = found[i];
+        if !is_mark(c) {
+            continue;
+        }
+        let mut at = i;
+        while at > 0 {
+            let before = found[at - 1];
+            if before <= c || !is_mark(before) {
+                break;
+            }
+            found[at] = before;
+            at -= 1;
+        }
+        found[at] = c;
+    }
+}
