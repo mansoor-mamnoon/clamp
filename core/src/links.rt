@@ -14,11 +14,12 @@ pub enum BadTarget {
     Name(BadName),
 }
 
-/// A symlink's target: so many times `..`, and then names that lead down.
+/// A symlink's target: so many times `..`, and then names that lead down. Its fields are private, so only `resolve`
+/// makes one.
 #[derive(Drop)]
 pub struct Target {
-    pub ups: usize,
-    pub down: Vec<Vec<u8>>,
+    ups: usize,
+    down: Vec<Vec<u8>>,
 }
 
 const MOST_BYTES: usize = 4095;
