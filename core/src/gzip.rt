@@ -1,0 +1,119 @@
+//! [G3] Reads the frame of a gzip file (RFC 1952). The proved `inflate` reads what is inside.
+
+use crate::bytes::{has_at, part, u16_at, u32_at};
+use crate::crc::Crc;
+use crate::entry::Damage;
+
+const HAS_SUM: u8 = 2;
+const HAS_EXTRA: u8 = 4;
+const HAS_NAME: u8 = 8;
+const HAS_COMMENT: u8 = 16;
+
+pub fn is_gzip(data: &[u8]) -> bool {
+    has_at(data, 0, b"\x1f\x8b\x08")
+}
+
+/// Unpacks all members of a gzip file, to at most `most` bytes.
+pub fn read(data: &[u8], most: usize, crc: &Crc) -> Result<Vec<u8>, Damage>
+    ensures { (it : _) → result ≡ Ok it → length it ≤ most }
+{
+    let mut out = Vec::zeroed(first_guess(data, most));
+    let mut filled = 0;
+    let mut at = 0;
+    while at < data.len() {
+        // Some writers fill the file up with zeros.
+        if at > 0 && data[at] == 0 {
+            at += 1;
+            continue;
+        }
+        let body = body_start(data, at)?;
+        let (wrote, took) = match inflate::inflate(&data[body..], &mut out[filled..]) {
+            Ok(done) => done,
+            Err(common::Error::Invalid) => return Err(Damage::BadData),
+            Err(common::Error::TooSmall) => {
+                // It didn't fit. Try the member again with twice the room.
+                if out.len() >= most {
+                    return Err(Damage::TooLarge);
+                }
+                let more = out.len().max(1 << 16).min(most - out.len());
+                out.extend_zeroed(more);
+                continue;
+            }
+        };
+        let tail = body + took;
+        let (Some(sum), Some(size)) = (u32_at(data, tail), part(data, tail, 8)) else {
+            return Err(Damage::Truncated);
+        };
+        let Some(size) = u32_at(size, 4) else {
+            return Err(Damage::Truncated);
+        };
+        if crc.sum(&out[filled..filled + wrote]) != sum || (wrote & 0xffff_ffff) as u32 != size {
+            return Err(Damage::BadChecksum);
+        }
+        filled += wrote;
+        at = tail + 8;
+    }
+    out.truncate(filled);
+    Ok(out)
+}
+
+/// The last four bytes say how much the last member unpacks to, modulo 2^32. That is mostly right, and only a hint.
+fn first_guess(data: &[u8], most: usize) -> usize
+    ensures { result ≤ most }
+{
+    let said = match u32_at(data, data.len().saturating_sub(4)) {
+        Some(said) => said as usize,
+        None => 0,
+    };
+    said.min(data.len().saturating_mul(1032)).min(most)
+}
+
+/// Where the packed bytes start of the member whose header is at `at`.
+fn body_start(data: &[u8], at: usize) -> Result<usize, Damage>
+    ensures { (it : _) → result ≡ Ok it → (at < it) × (it ≤ length data.now) }
+{
+    let Some(header) = part(data, at, 10) else {
+        return Err(Damage::Truncated);
+    };
+    if !is_gzip(header) {
+        return Err(Damage::BadHeader);
+    }
+    let flags = header[3];
+    let mut start = at + 10;
+    if flags & HAS_EXTRA != 0 {
+        let Some(len) = u16_at(data, start) else {
+            return Err(Damage::Truncated);
+        };
+        if part(data, start, 2 + len as usize).is_none() {
+            return Err(Damage::Truncated);
+        }
+        start += 2 + len as usize;
+    }
+    if flags & HAS_NAME != 0 {
+        start = after_nul(data, start)?;
+    }
+    if flags & HAS_COMMENT != 0 {
+        start = after_nul(data, start)?;
+    }
+    if flags & HAS_SUM != 0 {
+        if part(data, start, 2).is_none() {
+            return Err(Damage::Truncated);
+        }
+        start += 2;
+    }
+    Ok(start)
+}
+
+fn after_nul(data: &[u8], from: usize) -> Result<usize, Damage>
+    requires { from ≤ length data.now }
+    ensures { (it : _) → result ≡ Ok it → (from < it) × (it ≤ length data.now) }
+{
+    let mut at = from;
+    while at < data.len() {
+        at += 1;
+        if data[at - 1] == 0 {
+            return Ok(at);
+        }
+    }
+    Err(Damage::Truncated)
+}
