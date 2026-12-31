@@ -49,7 +49,7 @@ fn main() {
             seen.push(c);
         }
     }
-    let mut lower: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut lower: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     for line in cases.lines() {
         let line = line.split('#').next().unwrap();
         let fields: Vec<&str> = line.split(';').collect();
@@ -57,8 +57,10 @@ fn main() {
             continue;
         }
         let status = fields[1].trim();
-        if status == "C" || status == "S" {
-            lower.insert(hex(fields[0]), hex(fields[2]));
+        // The full foldings, F: macOS takes `ß` and `ss` for one name. Two names that are one by the simple ones, S, are
+        // one by the full ones too.
+        if status == "C" || status == "F" {
+            lower.insert(hex(fields[0]), fields[2].trim().split(' ').map(|part| hex(part)).collect());
             seen.push(hex(fields[0]));
         }
     }
@@ -68,7 +70,12 @@ fn main() {
         let (mut first, mut last) = (Vec::new(), Vec::new());
         decompose(c, &parts, &mut first);
         for part in first {
-            decompose(*lower.get(&part).unwrap_or(&part), &parts, &mut last);
+            match lower.get(&part) {
+                Some(low) => for c in low.clone() {
+                    decompose(c, &parts, &mut last);
+                },
+                None => last.push(part),
+            }
         }
         assert!(last.len() <= 4);
         folds.insert(c, last);
