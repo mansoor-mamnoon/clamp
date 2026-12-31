@@ -1,0 +1,129 @@
+#![dialect(Rust)]
+//! Writes core/src/tables.rt from two files of the Unicode Character Database.
+//!
+//!     cargo-rattle run --bin unicode_tables -- UnicodeData.txt CaseFolding.txt core/src/tables.rt
+
+use std::collections::BTreeMap;
+use std::fs;
+
+/// HFS+ passes over these in a name, so for it `.g<U+200C>it` is `.git`. Here they turn into nothing.
+const IGNORED: [(u32, u32); 5] = [(0xad, 0xad), (0x200b, 0x200f), (0x202a, 0x202e), (0x2060, 0x206f), (0xfeff, 0xfeff)];
+
+fn hex(text: &str) -> u32 {
+    u32::from_str_radix(text.trim(), 16).unwrap()
+}
+
+/// The canonical decomposition of a character, all the way down.
+fn decompose(c: u32, parts: &BTreeMap<u32, Vec<u32>>, out: &mut Vec<u32>) {
+    match parts.get(&c) {
+        Some(found) => for part in found.clone() {
+            decompose(part, parts, out);
+        },
+        None => out.push(c),
+    }
+}
+
+fn put(bytes: &mut Vec<u8>, c: u32) {
+    bytes.push((c & 0xff) as u8);
+    bytes.push((c >> 8 & 0xff) as u8);
+    bytes.push((c >> 16 & 0xff) as u8);
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let data = fs::read_to_string(args[1].as_str()).unwrap();
+    let cases = fs::read_to_string(args[2].as_str()).unwrap();
+
+    let mut parts: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let mut marks: Vec<u32> = Vec::new();
+    let mut seen: Vec<u32> = Vec::new();
+    for line in data.lines() {
+        let fields: Vec<&str> = line.split(';').collect();
+        let c = hex(fields[0]);
+        if fields[3] != "0" {
+            marks.push(c);
+        }
+        // A tag such as <compat> means that the two only look alike.
+        if fields[5] != "" && !fields[5].starts_with("<") {
+            parts.insert(c, fields[5].split(' ').map(|part| hex(part)).collect());
+            seen.push(c);
+        }
+    }
+    let mut lower: BTreeMap<u32, u32> = BTreeMap::new();
+    for line in cases.lines() {
+        let line = line.split('#').next().unwrap();
+        let fields: Vec<&str> = line.split(';').collect();
+        if fields.len() < 3 {
+            continue;
+        }
+        let status = fields[1].trim();
+        if status == "C" || status == "S" {
+            lower.insert(hex(fields[0]), hex(fields[2]));
+            seen.push(hex(fields[0]));
+        }
+    }
+
+    let mut folds: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for c in seen {
+        let (mut first, mut last) = (Vec::new(), Vec::new());
+        decompose(c, &parts, &mut first);
+        for part in first {
+            decompose(*lower.get(&part).unwrap_or(&part), &parts, &mut last);
+        }
+        assert!(last.len() <= 4);
+        folds.insert(c, last);
+    }
+    for (from, to) in IGNORED {
+        for c in from..=to {
+            folds.insert(c, Vec::new());
+        }
+    }
+
+    let mut bytes = Vec::new();
+    for (c, last) in &folds {
+        put(&mut bytes, *c);
+        for i in 0..4 {
+            put(&mut bytes, if i < last.len() { last[i] } else { 0 });
+        }
+    }
+    let folds_text = literal(&bytes);
+
+    let mut bytes = Vec::new();
+    let mut i = 0;
+    while i < marks.len() {
+        let mut end = i;
+        while end + 1 < marks.len() && marks[end + 1] == marks[end] + 1 {
+            end += 1;
+        }
+        put(&mut bytes, marks[i]);
+        put(&mut bytes, marks[end]);
+        i = end + 1;
+    }
+    let version = cases.lines().next().unwrap().trim_start_matches("# CaseFolding-").trim_end_matches(".txt");
+    let text = format!(
+        "//! Data of the Unicode Character Database {}, written by tools/unicode. Don't edit it.\n\n\
+         /// One record of 15 bytes for each character that changes: the character, and up to four that it turns into,\n\
+         /// each in three bytes, the least first. The records are in the order of their characters.\n\
+         pub const FOLDS: &[u8] = b\"{}\";\n\n\
+         /// Ranges of combining marks, each with its first and its last character in three bytes.\n\
+         pub const MARKS: &[u8] = b\"{}\";\n",
+        version, folds_text, literal(&bytes),
+    );
+    fs::write(args[3].as_str(), &text).unwrap();
+    println!("{} characters that change, {} marks", folds.len(), marks.len());
+}
+
+/// The bytes as they stand between the quotes of a byte string, 40 to a line.
+fn literal(bytes: &[u8]) -> String {
+    let digits = "0123456789abcdef".as_bytes();
+    let mut text = String::new();
+    for (i, b) in bytes.iter().enumerate() {
+        if i % 40 == 0 {
+            text.push_str("\\\n");
+        }
+        text.push_str("\\x");
+        text.push(digits[(*b >> 4) as usize] as char);
+        text.push(digits[(*b & 15) as usize] as char);
+    }
+    text
+}
