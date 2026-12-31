@@ -1,0 +1,105 @@
+-- What Clamp promises about names. Read this file first: the contracts in core/src use these words.
+-- A name is a list of bytes (numbers). 46 is '.', 47 is '/', 92 is '\', 58 is ':', 32 is a space.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, length, leb, true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌,
+    ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌
+
+-- Every item of a list has a property.
+abbrev pub All : (ℕ → Type 0) → List ℕ → Type 0
+All _ [] = ⊤
+All P (x ∷ rest) = P x × All P rest
+
+-- Bytes that may not be anywhere in a file name: NUL, '/', '\' and ':'.
+abbrev pub IsNameByte : ℕ → Type 0
+IsNameByte b = (b ≢ 0) × (b ≢ 47) × (b ≢ 92) × (b ≢ 58)
+
+-- The last byte of a name, or 0 if it is empty.
+abbrev pub last_from : ℕ → List ℕ → ℕ
+last_from x [] = x
+last_from _ (y ∷ rest) = last_from y rest
+
+abbrev pub last : List ℕ → ℕ
+last name = last_from 0 name
+
+-- Two names are the same, byte for byte.
+abbrev pub is_name : (one other : List ℕ) → Bool
+is_name [] [] = true
+is_name [] (_ ∷ _) = false
+is_name (_ ∷ _) [] = false
+is_name (x ∷ one) (y ∷ other) = eqb x y && is_name one other
+
+-- The folder that holds a place. The root's is the root.
+abbrev pub parent : List (List ℕ) → List (List ℕ)
+parent [] = []
+parent (_ ∷ place) = place
+
+-- a to z become A to Z.
+abbrev pub upper : ℕ → ℕ
+upper b = cond (leb 97 b && leb b 122) (b - 32) b
+
+-- 0 to 9.
+abbrev pub is_digit : ℕ → Bool
+is_digit b = leb 48 b && leb b 57
+
+-- After a device's name: nothing, or an extension, perhaps after spaces.
+abbrev pub ends_device : List ℕ → Bool
+ends_device [] = true
+ends_device (b ∷ rest) = eqb b 46 || (eqb b 32 && ends_device rest)
+
+-- Does Windows take this name for the device `device`, as it takes `nul`, `NUL.txt` and `Nul .tar.gz`?
+-- A '#' (35) in `device` stands for any digit.
+abbrev pub names_device : (device name : List ℕ) → Bool
+names_device [] name = ends_device name
+names_device (_ ∷ _) [] = false
+names_device (d ∷ device) (b ∷ name) =
+    (eqb (upper b) d || (eqb d 35 && is_digit b)) && names_device device name
+
+-- The devices of Windows, from Microsoft's page "Naming Files, Paths, and Namespaces".
+-- The last six end in the superscripts ¹, ² and ³, which Windows takes for digits.
+abbrev pub is_device : List ℕ → Bool
+is_device name =
+    names_device [ 67, 79, 78 ] name -- CON
+    || names_device [ 80, 82, 78 ] name -- PRN
+    || names_device [ 65, 85, 88 ] name -- AUX
+    || names_device [ 78, 85, 76 ] name -- NUL
+    || names_device [ 67, 79, 77, 35 ] name -- COM0 to COM9
+    || names_device [ 76, 80, 84, 35 ] name -- LPT0 to LPT9
+    || names_device [ 67, 79, 78, 73, 78, 36 ] name -- CONIN$
+    || names_device [ 67, 79, 78, 79, 85, 84, 36 ] name -- CONOUT$
+    || names_device [ 67, 79, 77, 194, 185 ] name
+    || names_device [ 67, 79, 77, 194, 178 ] name
+    || names_device [ 67, 79, 77, 194, 179 ] name
+    || names_device [ 76, 80, 84, 194, 185 ] name
+    || names_device [ 76, 80, 84, 194, 178 ] name
+    || names_device [ 76, 80, 84, 194, 179 ] name
+
+-- One file or folder name that is safe to give to the system, on Linux, macOS and Windows.
+pub record IsSegment (name : List ℕ) : Type 0 where
+  pub not_empty : name ≢ []
+  pub not_dot : name ≢ [ 46 ]
+  pub not_dot_dot : name ≢ [ 46, 46 ]
+  pub bytes : All IsNameByte name
+  pub no_last_dot : last name ≢ 46
+  pub no_last_space : last name ≢ 32
+  pub no_device : is_device name ≡ false
+
+abbrev pub AllSegments : List (List ℕ) → Type 0
+AllSegments [] = ⊤
+AllSegments (name ∷ rest) = IsSegment name × AllSegments rest
+
+-- One step of a system's walk along a path, where no name is a link: '..' goes up, '.' stays, and any other
+-- name goes down. A place is written from the inside out, so `[ b, a ]` is /a/b.
+abbrev pub step : (place : List (List ℕ)) (name : List ℕ) → List (List ℕ)
+step place name =
+    cond (is_name name [ 46 ]) place (cond (is_name name [ 46, 46 ]) (parent place) (name ∷ place))
+
+-- Where a system ends up that starts at `place` and walks along `path`.
+abbrev pub walk : (place path : List (List ℕ)) → List (List ℕ)
+walk place [] = place
+walk place (name ∷ rest) = walk (step place name) rest
+
+-- `place` is `folder`, or lies somewhere below it.
+abbrev pub IsInside : (folder place : List (List ℕ)) → Type 0
+IsInside folder place = (below : List (List ℕ)) × (place ≡ below ++ folder)

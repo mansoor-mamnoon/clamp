@@ -1,0 +1,7 @@
+//! Clamp's rules. Nothing in this crate can do input or output, panic, or run forever: `#![total]` says so,
+//! and the compiler refuses the crate if a proof of it fails.
+
+#![total]
+#![targets("x86_64-linux", "x86_64-windows")]
+
+pub mod path;
