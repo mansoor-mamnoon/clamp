@@ -221,3 +221,20 @@ pub fn all() -> Vec<Case> {
     }));
     cases
 }
+
+/// Holiday pictures, with a file for the home folder and a link to the system's passwords among them.
+pub fn demo() -> Vec<u8> {
+    let mut entries = Vec::new();
+    for (name, size) in [("beach.jpg", 48_213), ("sunset.jpg", 61_870), ("dinner.jpg", 39_402)] {
+        let mut data = vec![0xff, 0xd8, 0xff, 0xe0];
+        let mut x = size as u32;
+        while data.len() < size {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            data.push((x >> 16 & 0xff) as u8);
+        }
+        entries.push(Zipped::new(name, &data));
+    }
+    entries.insert(2, Zipped::new("../../.bashrc", b"echo this came from the zip\n"));
+    entries.push(link_zip("more", "/etc/passwd"));
+    zip(&entries)
+}

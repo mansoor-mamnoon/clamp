@@ -2,6 +2,7 @@
 //! Writes the attack corpus, and runs Clamp on it.
 //!
 //!     corpus write DIR          write each archive, and a README.md that lists them
+//!     corpus demo FILE          write the archive of the video in the README
 //!     corpus run CLAMP DIR      check and extract each, in a folder of its own
 //!
 //! A case passes if Clamp gives the expected codes and exit status, both for `check` and for `x`, and if nothing
@@ -137,11 +138,12 @@ fn main() -> ExitCode {
     let arguments: Vec<String> = env::args().skip(1).collect();
     match arguments.iter().map(|a| a.as_str()).collect::<Vec<_>>().as_slice() {
         ["write", folder] => write(folder),
+        ["demo", file] => fs::write(file, cases::demo()).unwrap(),
         ["run", clamp, folder] => if run(clamp, folder) > 0 {
             return ExitCode::from(1);
         },
         _ => {
-            eprintln!("usage: corpus write DIR | corpus run CLAMP DIR");
+            eprintln!("usage: corpus write DIR | corpus demo FILE | corpus run CLAMP DIR");
             return ExitCode::from(1);
         }
     }
