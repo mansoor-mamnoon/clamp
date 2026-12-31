@@ -1,0 +1,69 @@
+//! What to do with each entry. This decides, and src/extract.rt does it.
+
+use crate::entry::{Entry, Kind};
+use crate::links::{Target, resolve};
+use crate::path::{BadName, SafePath, safe_path};
+use crate::taken::Taken;
+use crate::why::Why;
+
+#[derive(Drop)]
+pub enum Verdict {
+    /// The archive's own top folder, `./`.
+    Pass,
+    Folder(SafePath),
+    File(SafePath),
+    Symlink(SafePath, Target),
+    /// A second name for a file that this archive has put at the second path.
+    Hardlink(SafePath, SafePath),
+    Refuse(Why),
+}
+
+/// `target` is where the entry points, if it is a link.
+pub fn judge(entry: &Entry, target: &[u8], allow_links: bool, taken: &mut Taken) -> Verdict {
+    let path = match safe_path(&entry.name) {
+        Ok(path) => path,
+        Err(BadName::Nothing) if entry.kind == Kind::Folder => return Verdict::Pass,
+        Err(bad) => return Verdict::Refuse(Why::Name(bad)),
+    };
+    match entry.kind {
+        Kind::Special => return Verdict::Refuse(Why::Special),
+        Kind::Unknown => return Verdict::Refuse(Why::Unknown),
+        _ => (),
+    }
+    let verdict = match entry.kind {
+        Kind::Symlink => match resolve(&path, target) {
+            Ok(target) => {
+                if !allow_links {
+                    return Verdict::Refuse(Why::IsLink);
+                }
+                Link::Soft(target)
+            }
+            Err(bad) => return Verdict::Refuse(Why::Target(bad)),
+        },
+        Kind::Hardlink => match safe_path(target) {
+            Ok(target) => {
+                if !allow_links {
+                    return Verdict::Refuse(Why::IsLink);
+                }
+                Link::Hard(target)
+            }
+            Err(_) => return Verdict::Refuse(Why::Target(crate::links::BadTarget::Leaves)),
+        },
+        _ => Link::None,
+    };
+    if !taken.take(&path, entry.kind == Kind::Folder) {
+        return Verdict::Refuse(Why::Clash);
+    }
+    match verdict {
+        Link::Soft(target) => Verdict::Symlink(path, target),
+        Link::Hard(target) => Verdict::Hardlink(path, target),
+        Link::None => if entry.kind == Kind::Folder { Verdict::Folder(path) } else { Verdict::File(path) },
+    }
+}
+
+#[derive(Drop)]
+enum Link {
+    None,
+    Soft(Target),
+    Hard(SafePath),
+}
