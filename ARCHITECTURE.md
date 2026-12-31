@@ -17,7 +17,15 @@ The functions in [`src/fs.rt`](src/fs.rt) can't be called with just any bytes:
 | `Paid` | `Budget::pay` | These bytes fit in what is left of `--max-size` (G2) | `write` |
 | `Target` | `links::resolve` | From the link's folder, it leads to a place inside (G4) | `symlink` |
 
-So a mistake in `extract.rt` can write the wrong file, but not one outside the folder, and not too many bytes. The proof would fail.
+So `extract.rt` can't make up a name, a link target or paid bytes. Two contracts of its own cover how it uses the budget: `write_file` says that the caller's budget paid for each byte of the file, and `run` says that the budget's limit is the `--max-size` it was given.
+
+What a mistake in `src` could still do, with every proof intact:
+
+- `main` could pass on a wrong limit, or open a wrong target folder.
+- `extract.rt` could put the right bytes under the wrong safe name, or give a link the target of another link. Each target is checked for the folder of its own link.
+- It could make links before files. `O_NOFOLLOW` would then still refuse to go through them.
+
+The tests are there for these.
 
 `fs.rt` walks a path itself, one `openat` with `O_NOFOLLOW` for each folder. Files are made with `O_EXCL`, so nothing that exists is opened for writing, not even a link.
 
@@ -45,7 +53,7 @@ So a mistake in `extract.rt` can write the wrong file, but not one outside the f
 | [`core/src/taken.rt`](core/src/taken.rt), [`fold.rt`](core/src/fold.rt), `tables.rt` | Entries that clash (G5), with data from Unicode 17 |
 | [`core/src/judge.rt`](core/src/judge.rt), [`why.rt`](core/src/why.rt) | One verdict for each entry, and its reason |
 | [`core/proofs`](core/proofs) | Loop invariants, and proofs that the compiler doesn't find alone |
-| [`src/fs.rt`](src/fs.rt) | Every system call that touches the disk |
+| [`src/fs.rt`](src/fs.rt) | Every system call that extraction makes on the disk |
 | [`src/extract.rt`](src/extract.rt) | The steps above |
 | [`src/report.rt`](src/report.rt), [`guarantees.rt`](src/guarantees.rt), [`hook.rt`](src/hook.rt), [`main.rt`](src/main.rt) | Output, `clamp guarantees`, the agent hook, the command line |
 | [`tools/corpus`](tools/corpus) | Writes and runs the attack corpus. It shares no code with Clamp. |
@@ -63,7 +71,7 @@ What `core` is proved to do and what it isn't:
 
 - The readers are proved to be safe, not to be right. That `zip.rt` finds the entries that `unzip` finds is tested.
 - `Taken` has no contract, only a proof that it ends without a panic.
-- `extract.rt` is checked against the contracts of what it calls. That links come last has no contract.
+- `extract.rt` has contracts for the budget only. That links come last has none.
 
 ## Notes on the tools
 

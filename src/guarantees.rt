@@ -26,8 +26,9 @@ const GUARANTEES: [Guarantee; 5] = [
         id: "G2",
         title: "An archive can't fill the disk.",
         text: "The bytes written never exceed --max-size, and no entry unpacks to more than --max-ratio times its\n\
-               packed size. Bytes are counted before they are written, and no others can be written.",
-        not: "What folders, links and the names themselves take on the disk. --max-files bounds how many there are.",
+               packed size. Bytes are counted before they are written, by one budget that has your limit.",
+        not: "That the command line hands on the limit you typed. What folders, links and names take on the disk\n\
+              isn't counted either. --max-files bounds how many there are.",
     },
     Guarantee {
         id: "G3",
@@ -40,9 +41,10 @@ const GUARANTEES: [Guarantee; 5] = [
         id: "G4",
         title: "Links can't lead outside, and are refused by default.",
         text: "With --links=inside, a symlink is made only if its target, followed from the link's own folder, stays\n\
-               below the target folder. Links are made last, so nothing is written through one.\n\
+               below the target folder. The rule for targets is proved.\n\
                Devices, pipes and sockets are always refused.",
-        not: "Links that were in the folder before Clamp ran. It won't write through them, but it doesn't remove them.",
+        not: "That links are made last is tested, not proved. Links that were in the folder before Clamp ran stay\n\
+              there. Clamp doesn't write through them.",
     },
     Guarantee {
         id: "G5",

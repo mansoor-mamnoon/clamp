@@ -1,6 +1,6 @@
 <p align="center"><picture><img src="docs/img/logo.svg" alt="clamp" width="300"></picture></p>
 
-<p align="center"><b>A safe <code>unzip</code> and <code>untar</code> for files you don't trust.</b><br>Every safety rule is a proof you can read.</p>
+<p align="center"><b>A safe <code>unzip</code> and <code>untar</code> for files you don't trust.</b><br>Its safety rules are proofs you can read.</p>
 
 <p align="center"><a href="docs/demo/demo.mp4"><img src="docs/demo/demo.gif" width="900" alt="A terminal: one curl command installs clamp. 'clamp check holiday-photos.zip' refuses a file that would replace .bashrc and a link that points outside. 'clamp x holiday-photos.zip' extracts the three photos and nothing else."></a></p>
 
@@ -11,9 +11,9 @@ clamp x photos.zip                                                              
 
 [Windows, Mac and Docker](#install)
 
-Clamp extracts zip, tar, tar.gz and gz files from strangers, and from your AI agent. A malicious archive can't write outside the folder you chose (Zip Slip, path traversal), can't fill your disk (zip bombs), and can't crash the reader. Those rules aren't only tested. They are proved, for every possible archive.
+Clamp extracts zip, tar, tar.gz and gz files from strangers, and from your AI agent. A malicious archive can't write outside the folder you chose (Zip Slip, path traversal), can't fill your disk (zip bombs), and can't crash the reader. The rules for names, link targets and sizes are proved, for every possible input. The steps that apply them are partly proved and partly tested, and [the table](#what-is-proved) says which.
 
-Clamp is written in [Rattle](https://github.com/rattle-foundation/rattle), a language like Rust whose compiler checks proofs about the code. A change that breaks a rule doesn't pass `cargo-rattle prove`.
+Clamp is written in [Rattle](https://github.com/rattle-foundation/rattle), a language like Rust whose compiler checks proofs about the code. If you break one of the proved rules, `cargo-rattle prove` refuses the program.
 
 > **Status: 0.1.0.** It is new. It runs on Linux and Windows, and on a Mac through Docker.
 
@@ -39,10 +39,10 @@ CI signs what it builds: `gh attestation verify FILE --repo mansoor-mamnoon/clam
 
 | | Guarantee | How |
 | :- | :- | :- |
-| **G1** | Every path that Clamp writes is inside the target folder. No `..`, absolute path, drive letter or `\\server\share`. | Proved for every name |
-| **G2** | The bytes written never exceed `--max-size` (1 GiB), and no entry unpacks to more than `--max-ratio` times its size (1000). | Proved |
+| **G1** | Every path that Clamp writes is inside the target folder. No `..`, absolute path, drive letter or `\\server\share`. | Proved for every name, and each call that makes a file or folder needs that proof |
+| **G2** | The bytes written never exceed `--max-size` (1 GiB), and no entry unpacks to more than `--max-ratio` times its size (1000). | Counting and unpacking proved, and that extraction uses the budget with your limit |
 | **G3** | The zip, tar and gzip readers never panic, never read outside their buffer, never overflow a number, and always end. | Proved for every input |
-| **G4** | Links are refused. With `--links=inside`, a symlink is made only if its target is inside the target folder, and never written through. | Target proved, order of writing tested |
+| **G4** | Links are refused. With `--links=inside`, a symlink is made only if its target is inside the target folder, and never written through. | The rule for targets proved. That each link gets its own target, and that links come last, tested |
 | **G5** | Names that Windows or macOS would change are refused: `CON`, `nul.txt`, `a.`, `file:stream`, and two entries that differ only by case or Unicode form. | Single names proved, clashes tested |
 
 `clamp guarantees G1` shows a guarantee with its contract, and the file and line it comes from.
@@ -52,8 +52,9 @@ CI signs what it builds: `gh attestation verify FILE --repo mansoor-mamnoon/clam
 - **That the system does what a call says.** Clamp hands the kernel one checked name at a time, relative to an open folder, and never follows a link. If another program changes the target folder at the same moment, the proofs say nothing about it.
 - **That the list of names in G5 is complete.** It has what we know of. The proof says that Clamp follows it.
 - **That two entries never land on one file.** This check is tested, not proved.
+- **That the command line hands on your options.** If `main` passed a wrong `--max-size`, the proofs would hold for that wrong number.
 - **Memory.** Clamp keeps the archive and one unpacked entry in memory (for `.tar.gz`, the whole tar).
-- **The command line, the output and the agent hook** have no contracts. They can't get around G1 or G2, because the functions that write take only checked names and paid bytes.
+- **The output and the agent hook** have no contracts. `clamp hook install` writes the agent's settings file, which is the one file that Clamp changes outside of a target folder.
 - **Any build but the proved one.** Only the Linux x86-64 program comes out of the proving compiler. The Windows program is the same source, built without proofs, and passes the same attack corpus.
 - **The proof checker itself.** It's part of Rattle, which is young, and nobody independent has audited it.
 
