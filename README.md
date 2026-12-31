@@ -13,7 +13,7 @@ extracted 3 entries (15 bytes), refused 2. Nothing was written outside ./evil/
 
 Clamp is written in [Rattle](https://github.com/rattle-foundation/rattle), a language like Rust whose compiler checks proofs about the code. A change that breaks a rule doesn't pass `cargo-rattle prove`.
 
-> **Status: 0.1.0, before its first release.** It works on Linux. There are no downloads yet, so [build it](#build-it).
+> **Status: 0.1.0, before its first release.** It works on Linux and Windows. There are no downloads yet, so [build it](#build-it).
 
 ## What is proved
 
@@ -34,7 +34,7 @@ Clamp is written in [Rattle](https://github.com/rattle-foundation/rattle), a lan
 - **That two entries never land on one file.** This check is tested, not proved.
 - **Memory.** Clamp keeps the archive and one unpacked entry in memory (for `.tar.gz`, the whole tar).
 - **The command line, the output and the agent hook** have no contracts. They can't get around G1 or G2, because the functions that write take only checked names and paid bytes.
-- **Any build but the proved one.** Only the Linux x86-64 program comes out of the proving compiler.
+- **Any build but the proved one.** Only the Linux x86-64 program comes out of the proving compiler. The Windows program is the same source, built without proofs, and passes the same attack corpus.
 - **The proof checker itself.** It's part of Rattle, which is young, and nobody independent has audited it.
 
 ## Use it
@@ -58,7 +58,7 @@ The exit status is 0 if everything was extracted, 2 if something was refused, an
 
 It reads `.zip` (stored and deflate, zip64), `.tar` (ustar, pax, GNU long names), `.tar.gz` and `.gz`. It doesn't read 7z, rar, xz, zstd, bzip2 or encrypted entries. It never writes over a file, and doesn't restore owners or times.
 
-**Good archives that Clamp refuses parts of:** source trees with links (use `--links=inside`), names with `:` such as `Foo::Bar.3pm`, and files that are almost all zeros, which can go over the ratio (raise `--max-ratio`).
+**Good archives that Clamp refuses parts of:** source trees with links (use `--links=inside`), names that differ only by case (the Linux kernel has 16 such files, and Clamp refuses the second of each pair), names with `:` such as `Foo::Bar.3pm`, and files that are almost all zeros, which can go over the ratio (raise `--max-ratio`).
 
 ## With a coding agent
 
@@ -83,7 +83,11 @@ cargo-rattle prove              # proves everything, and makes target/prove/bin/
 
 ## Tested, too
 
-[`corpus/evil`](corpus/evil) has 50 archives that try known attacks: Zip Slip, a write through a symlink, CVE-2025-8088, CVE-2025-62518, zip bombs, and broken headers. A tool extracts each one and compares the disk before and after.
+Each push proves everything from nothing, then runs these on the program that the proof made:
+
+- **Attacks.** [`corpus/evil`](corpus/evil) has 50 archives that try known attacks: Zip Slip, a write through a symlink, CVE-2025-8088, CVE-2025-62518, zip bombs, and broken headers. A tool extracts each one and compares the disk before and after.
+- **Real archives.** Git, CPython, Redis and others, as zip and tar.gz, come out the same as from `bsdtar`, file by file.
+- **Fuzzing.** Changed copies of the attack archives: no crash, and nothing outside the target folder.
 
 ```sh
 cd tools && cargo-rattle build --release && cd ..
