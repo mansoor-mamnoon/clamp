@@ -7,7 +7,7 @@ from native.List use get_elem?, get_or, lengths
 from std.List use append-nil, append_assoc
 from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.clamp_core.specs use
-    AllSegments, IsInside, IsSegment, is_name, step, walk
+    AllSegments, IsInside, IsSegment, climb, front, is_name, parent, step, walk
 
 pub add-segment : (path : List (List ℕ)) (name : List ℕ)
     → AllSegments path → IsSegment name → AllSegments (path ++ [ name ])
@@ -47,3 +47,46 @@ inside-of folder (name ∷ rest) safe =
     (deeper.0 ++ [ name ],
       ap (λ place. walk place rest) (step-down folder name safe.0)
         ∙ deeper.1 ∙ sym (append_assoc deeper.0 [ name ] folder))
+
+-- A walk along safe names, exactly.
+walk-down : (folder path : List (List ℕ)) → AllSegments path
+    → (below : List (List ℕ)) × (walk folder path ≡ below ++ folder) × (length below ≡ length path)
+walk-down folder [] _ = ([], refl, refl)
+walk-down folder (name ∷ rest) safe =
+    let deeper : (below : List (List ℕ)) × (walk (name ∷ folder) rest ≡ below ++ (name ∷ folder)) × (length below ≡ length rest) =
+      walk-down (name ∷ folder) rest safe.1 in
+    (deeper.0 ++ [ name ],
+      ap (λ place. walk place rest) (step-down folder name safe.0)
+        ∙ deeper.1 ∙ sym (append_assoc deeper.0 [ name ] folder),
+      grind (deeper.2, lengths))
+
+front-safe : (path : List (List ℕ)) → AllSegments path → AllSegments (front path)
+front-safe [] _ = tt
+front-safe (_ ∷ []) _ = tt
+front-safe (name ∷ next ∷ rest) safe = (safe.0, front-safe (next ∷ rest) safe.1)
+
+front-length : (path : List (List ℕ)) → length (front path) ≡ length path - 1
+front-length [] = refl
+front-length (_ ∷ []) = refl
+front-length (name ∷ next ∷ rest) = grind (front-length (next ∷ rest))
+
+-- Going up from below a folder no more often than one went down stays inside.
+climb-inside : (folder below : List (List ℕ)) (ups : ℕ) → ups ≤ length below → IsInside folder (climb (below ++ folder) ups)
+climb-inside folder below zero _ = (below, refl)
+climb-inside folder [] (suc ups) few = absurd grind
+climb-inside folder (_ ∷ below) (suc ups) few = climb-inside folder below ups grind
+
+-- [G4] So the target of a link is inside, if it goes up no further than the link is deep, and then only down.
+pub target-inside : (folder link down : List (List ℕ)) (ups : ℕ)
+    → AllSegments link → AllSegments down → ups ≤ length link - 1
+    → IsInside folder (walk (climb (walk folder (front link)) ups) down)
+target-inside folder link down ups safe good few =
+    let there : (below : List (List ℕ)) × (walk folder (front link) ≡ below ++ folder) × (length below ≡ length (front link)) =
+      walk-down folder (front link) (front-safe link safe) in
+    let enough : ups ≤ length there.0 = grind (there.2, front-length link, few) in
+    let top : IsInside folder (climb (there.0 ++ folder) ups) = climb-inside folder there.0 ups enough in
+    let last : IsInside (climb (there.0 ++ folder) ups) (walk (climb (there.0 ++ folder) ups) down) =
+      inside-of (climb (there.0 ++ folder) ups) down good in
+    (last.0 ++ top.0,
+      ap (λ place. walk (climb place ups) down) there.1
+        ∙ last.1 ∙ ap (λ place. last.0 ++ place) top.1 ∙ sym (append_assoc last.0 top.0 folder))
