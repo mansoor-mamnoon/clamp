@@ -4,6 +4,8 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 -- What stays true at every turn of each loop.
 
 from Rattle.clamp_core.crate.given use
+    bytes-until_nul-given, crc-impl-Crc-new-given, crc-impl-Crc-sum-given, tar-decimal-given, tar-read-given,
+    tar-read_pax-given,
     path-check_bytes-given, path-ends_device-given, path-last_byte-given, path-names_device-given, path-safe_path-given
 from Rattle.clamp_core.specs use All, AllSegments, IsNameByte, ends_device, last, last_from, names_device
 from Prim.Native.Nat use suc, zero
@@ -34,3 +36,33 @@ path-names_device = record {
 
 abbrev pub path-ends_device {𝓁} : path-ends_device-given {𝓁, _}
 path-ends_device = record { loop-b = λ now. ends_device now.b-iterator ≡ ends_device now.rest.now; }
+
+abbrev pub bytes-until_nul {𝓁} : bytes-until_nul-given {𝓁, _}
+bytes-until_nul = record { loop-b = λ now. now.len + length now.b-iterator ≤ length now.field.now; }
+
+abbrev pub crc-impl-Crc-new {𝓁} : crc-impl-Crc-new-given {𝓁, _}
+crc-impl-Crc-new = record {
+  loop-i = λ now. length now.tables ≡ 2048;
+  loop-_bit = λ _. ⊤;
+  loop-i-2 = λ now. length now.tables ≡ 2048;
+}
+
+abbrev pub crc-impl-Crc-sum {𝓁} : crc-impl-Crc-sum-given {𝓁, _}
+crc-impl-Crc-sum = record {
+  loop-rest = λ _. ⊤;
+  loop-b = λ _. ⊤;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub tar-read {𝓁} : tar-read-given {𝓁, _}
+tar-read = record { loop-at = λ _. ⊤; loop-at-measure = λ now. length now.data - now.at; }
+
+abbrev pub tar-read_pax {𝓁} : tar-read_pax-given {𝓁, _}
+tar-read_pax = record {
+  loop-b = λ now. now.key + length now.b-iterator ≤ length now.record.now;
+  loop-rest = λ _. ⊤;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub tar-decimal {𝓁} : tar-decimal-given {𝓁, _}
+tar-decimal = record { loop-b = λ now. now.digits + length now.b-iterator ≤ length now.text.now; }
