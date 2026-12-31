@@ -4,4 +4,9 @@
 #![total]
 #![targets("x86_64-linux", "x86_64-windows")]
 
+pub mod budget;
+pub mod bytes;
+pub mod crc;
+pub mod entry;
 pub mod path;
+pub mod tar;

@@ -1,0 +1,48 @@
+//! Reads numbers and parts out of untrusted bytes. A read past the end gives `None`.
+
+/// `len` bytes from `at` on.
+pub fn part(data: &[u8], at: usize, len: usize) -> Option<&[u8]>
+    ensures size { (it : _) → result ≡ Some it → length it.now ≡ len }
+    ensures inside { (it : _) → result ≡ Some it → at + len ≤ length data.now }
+{
+    if at > data.len() || len > data.len() - at {
+        return None;
+    }
+    Some(&data[at..at + len])
+}
+
+pub fn u16_at(data: &[u8], at: usize) -> Option<u16> {
+    let b = part(data, at, 2)?;
+    Some(b[0] as u16 | (b[1] as u16) << 8)
+}
+
+pub fn u32_at(data: &[u8], at: usize) -> Option<u32> {
+    let b = part(data, at, 4)?;
+    Some(b[0] as u32 | (b[1] as u32) << 8 | (b[2] as u32) << 16 | (b[3] as u32) << 24)
+}
+
+pub fn u64_at(data: &[u8], at: usize) -> Option<u64> {
+    let low = u32_at(data, at)?;
+    let high = u32_at(data, at.checked_add(4)?)?;
+    Some(low as u64 | (high as u64) << 32)
+}
+
+/// Does `data` have `what` at `at`?
+pub fn has_at(data: &[u8], at: usize, what: &[u8]) -> bool {
+    match part(data, at, what.len()) {
+        Some(found) => found == what,
+        None => false,
+    }
+}
+
+/// The bytes before the first NUL, or all of them.
+pub fn until_nul(field: &[u8]) -> &[u8] {
+    let mut len = 0;
+    for &b in field {
+        if b == 0 {
+            break;
+        }
+        len += 1;
+    }
+    &field[..len]
+}
