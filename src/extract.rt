@@ -1,0 +1,339 @@
+//! Goes through an archive once: each entry is judged, unpacked, paid for and written, in this order.
+//! With no folder to write to, it does the same but for the writing. That is `clamp check`.
+
+use std::collections::BTreeSet;
+
+use clamp_core::budget::{Budget, most_bytes};
+use clamp_core::crc::Crc;
+use clamp_core::entry::{Damage, Entry, Kind, Packing};
+use clamp_core::judge::{Verdict, judge};
+use clamp_core::links::Target;
+use clamp_core::path::{SafePath, segment};
+use clamp_core::taken::Taken;
+use clamp_core::unpack::unpack;
+use clamp_core::why::Why;
+use clamp_core::{gzip, tar, zip};
+
+use crate::fs::{self, Errno, Handle};
+use crate::report::{Report, State};
+
+ghost { from Rattle.clamp_core.specs use AllSegments };
+
+#[derive(Clone, Copy)]
+pub struct Limits {
+    pub size: u64,
+    pub ratio: u64,
+    pub files: u64,
+    pub allow_links: bool,
+}
+
+/// The longest target of a symlink that a zip may have.
+const MOST_TARGET: u64 = 4096;
+
+/// An archive that was read and found whole.
+#[derive(Drop)]
+pub struct Archive {
+    data: Vec<u8>,
+    entries: Vec<Entry>,
+    /// A `.tar.gz` is unpacked as a whole, before anything is written.
+    is_unpacked: bool,
+    packed: usize,
+}
+
+/// Reads an archive's list of entries. `inner` is the name of what is in a `.gz` that is no tar.
+pub fn read(data: Vec<u8>, inner: &[u8], limits: Limits, crc: &Crc) -> Result<Archive, Why> {
+    let packed = data.len();
+    if zip::is_zip(&data) {
+        return match zip::read(&data) {
+            Ok(entries) => Ok(Archive { data, entries, is_unpacked: false, packed }),
+            Err(damage) => Err(Why::Damaged(damage)),
+        };
+    }
+    let is_unpacked = gzip::is_gzip(&data);
+    let data = if is_unpacked {
+        let most = most_bytes(packed as u64, limits.ratio, limits.size);
+        match gzip::read(&data, most as usize, crc) {
+            Ok(data) => data,
+            Err(Damage::TooLarge) => return Err(if most < limits.size { Why::OverRatio } else { Why::OverLimit }),
+            Err(damage) => return Err(Why::Damaged(damage)),
+        }
+    } else {
+        data
+    };
+    if tar::is_tar(&data) {
+        return match tar::read(&data) {
+            Ok(entries) => Ok(Archive { data, entries, is_unpacked, packed }),
+            Err(damage) => Err(Why::Damaged(damage)),
+        };
+    }
+    if !is_unpacked {
+        return Err(Why::Damaged(Damage::UnknownFormat));
+    }
+    let size = data.len();
+    let mut entries = Vec::new();
+    entries.push(Entry {
+        name: inner.to_vec(),
+        kind: Kind::File,
+        target: Vec::new(),
+        start: 0,
+        packed: size,
+        size: size as u64,
+        packing: Packing::Stored,
+        crc: None,
+        executable: false,
+    });
+    Ok(Archive { data, entries, is_unpacked, packed })
+}
+
+/// The target folder, and the folder below it that was used last.
+#[derive(Drop)]
+pub struct Place {
+    root: Handle,
+    last: Option<(Vec<Vec<u8>>, Handle)>,
+}
+
+impl Place {
+    pub fn new(root: Handle) -> Place {
+        Place { root, last: None }
+    }
+}
+
+fn why(error: Errno) -> Why {
+    if error.is_exists() {
+        Why::Exists
+    } else if error.is_not_folder() {
+        Why::NotFolder
+    } else {
+        Why::Failed
+    }
+}
+
+/// Opens the folder that the first `count` of `names` lead to, one name at a time, and makes what is missing if
+/// `create` says so. `None` stands for the target folder itself.
+#[unconfined]
+fn walk(root: &Handle, names: &[Vec<u8>], count: usize, create: bool) -> Result<Option<Handle>, Why>
+    requires { AllSegments names.now }
+{
+    let mut here: Option<Handle> = None;
+    let mut i = 0usize;
+    while i < count && i < names.len() {
+        let name = segment(names, i);
+        let next = match &here {
+            Some(folder) => fs::enter(folder, name, create),
+            None => fs::enter(root, name, create),
+        };
+        here = match next {
+            Ok(folder) => Some(folder),
+            Err(error) => return Err(why(error)),
+        };
+        i += 1;
+    }
+    Ok(here)
+}
+
+impl Place {
+    /// Opens the folder that holds `path`, unless the last entry was in the same one.
+    #[unconfined]
+    fn enter_parent(&mut self, path: &SafePath) -> Result<(), Why> {
+        let names = path.names();
+        let count = names.len() - 1;
+        if let Some((last, _)) = &self.last {
+            if last.as_slice() == &names[..count] {
+                return Ok(());
+            }
+        }
+        self.last = match walk(&self.root, names, count, true)? {
+            Some(folder) => Some((names[..count].to_vec(), folder)),
+            None => None,
+        };
+        Ok(())
+    }
+
+    fn folder(&self) -> &Handle {
+        match &self.last {
+            Some((_, folder)) => folder,
+            None => &self.root,
+        }
+    }
+}
+
+#[unconfined]
+fn write_file(place: &mut Place, path: &SafePath, bytes: &[u8], executable: bool, budget: &mut Budget) -> Result<(), Why> {
+    place.enter_parent(path)?;
+    // Paid for before the file is made, so an entry that is over the limit leaves nothing behind.
+    let Some(paid) = budget.pay(bytes) else {
+        return Err(Why::OverLimit);
+    };
+    let names = path.names();
+    let file = match fs::create(place.folder(), segment(names, names.len() - 1), executable) {
+        Ok(file) => file,
+        Err(error) => return Err(why(error)),
+    };
+    match fs::write(&file, paid) {
+        Ok(()) => Ok(()),
+        Err(error) => Err(why(error)),
+    }
+}
+
+#[unconfined]
+fn write_symlink(place: &mut Place, path: &SafePath, target: &Target) -> Result<(), Why> {
+    place.enter_parent(path)?;
+    let names = path.names();
+    match fs::symlink(place.folder(), segment(names, names.len() - 1), target) {
+        Ok(()) => Ok(()),
+        Err(error) => Err(why(error)),
+    }
+}
+
+#[unconfined]
+fn write_hardlink(place: &mut Place, path: &SafePath, target: &SafePath) -> Result<(), Why> {
+    place.enter_parent(path)?;
+    let names = path.names();
+    let old = target.names();
+    let from = walk(&place.root, old, old.len() - 1, false)?;
+    let from = match &from {
+        Some(folder) => folder,
+        None => &place.root,
+    };
+    match fs::hardlink(from, segment(old, old.len() - 1), place.folder(), segment(names, names.len() - 1)) {
+        Ok(()) => Ok(()),
+        Err(error) => Err(why(error)),
+    }
+}
+
+/// Links are made after everything else, so nothing is ever written through one.
+#[derive(Drop)]
+enum Later {
+    Symlink(usize, SafePath, Target),
+    Hardlink(usize, SafePath, SafePath),
+}
+
+/// Goes through the archive. `place` is the target folder, or `None` for a check.
+#[unconfined]
+pub fn run(archive: &Archive, limits: Limits, crc: &Crc, mut place: Option<Place>, report: &mut Report) {
+    let data = archive.data.as_slice();
+    let mut budget = Budget::new(limits.size);
+    let mut taken = Taken::new();
+    let mut files: BTreeSet<Vec<u8>> = BTreeSet::new();
+    let mut later: Vec<Later> = Vec::new();
+    let mut count = 0u64;
+    for (i, entry) in archive.entries.as_slice().iter().enumerate() {
+        count = count.saturating_add(1);
+        if count > limits.files {
+            report.entry(entry, State::Stopped, Some(Why::TooManyFiles));
+            return report.stop(Why::TooManyFiles, budget.spent());
+        }
+        let target = match target_of(data, entry, crc, limits) {
+            Ok(target) => target,
+            Err(why) => {
+                report.entry(entry, State::Refused, Some(why));
+                continue;
+            }
+        };
+        let done = match judge(entry, &target, limits.allow_links, &mut taken) {
+            Verdict::Pass => continue,
+            Verdict::Refuse(why) => Err(why),
+            Verdict::Symlink(path, target) => {
+                later.push(Later::Symlink(i, path, target));
+                continue;
+            }
+            Verdict::Hardlink(path, target) => {
+                later.push(Later::Hardlink(i, path, target));
+                continue;
+            }
+            Verdict::Folder(path) => match &mut place {
+                Some(place) => match walk(&place.root, path.names(), path.names().len(), true) {
+                    Ok(_) => Ok(()),
+                    Err(why) => Err(why),
+                },
+                None => Ok(()),
+            },
+            Verdict::File(path) => {
+                let done = match unpack(data, entry, crc, limits.ratio, budget.room()) {
+                    Ok(content) => match &mut place {
+                        Some(place) => write_file(place, &path, content.bytes(), entry.executable, &mut budget),
+                        None => match budget.pay(content.bytes()) {
+                            Some(_) => Ok(()),
+                            None => Err(Why::OverLimit),
+                        },
+                    },
+                    Err(why) => Err(why),
+                };
+                if done.is_ok() {
+                    files.insert(joined(&path));
+                }
+                done
+            }
+        };
+        match done {
+            Ok(()) => report.entry(entry, State::Done, None),
+            Err(Why::OverLimit) => {
+                // What comes after it might still fit, but half an archive with holes in it helps nobody.
+                report.entry(entry, State::Stopped, Some(Why::OverLimit));
+                return report.stop(Why::OverLimit, budget.spent());
+            }
+            Err(why) => report.entry(entry, State::Refused, Some(why)),
+        }
+    }
+    for link in later {
+        let (i, done) = match link {
+            Later::Symlink(i, path, target) => (i, match &mut place {
+                Some(place) => write_symlink(place, &path, &target),
+                None => Ok(()),
+            }),
+            Later::Hardlink(i, path, target) => (i, if !files.contains(joined(&target).as_slice()) {
+                Err(Why::NoSuchFile)
+            } else {
+                files.insert(joined(&path));
+                match &mut place {
+                    Some(place) => write_hardlink(place, &path, &target),
+                    None => Ok(()),
+                }
+            }),
+        };
+        if let Some(entry) = archive.entries.as_slice().get(i) {
+            match done {
+                Ok(()) => report.entry(entry, State::Done, None),
+                Err(why) => report.entry(entry, State::Refused, Some(why)),
+            }
+        }
+    }
+    report.finish(budget.spent());
+}
+
+/// Judges the entries by their headers alone. That is `clamp ls`.
+#[unconfined]
+pub fn list(archive: &Archive, limits: Limits, crc: &Crc, report: &mut Report) {
+    let mut taken = Taken::new();
+    for entry in archive.entries.as_slice() {
+        let target = target_of(archive.data.as_slice(), entry, crc, limits).unwrap_or(Vec::new());
+        let why = match judge(entry, &target, limits.allow_links, &mut taken) {
+            Verdict::Refuse(why) => Some(why),
+            _ => None,
+        };
+        report.listed(entry, why);
+    }
+}
+
+/// Where a link points. A tar says so in its header, and a zip in the entry's data.
+fn target_of(data: &[u8], entry: &Entry, crc: &Crc, limits: Limits) -> Result<Vec<u8>, Why> {
+    if entry.kind != Kind::Symlink || entry.crc.is_none() {
+        return Ok(entry.target.clone());
+    }
+    match unpack(data, entry, crc, limits.ratio, MOST_TARGET) {
+        Ok(content) => Ok(content.bytes().to_vec()),
+        Err(why) => Err(why),
+    }
+}
+
+/// A safe path as one text. No name has a '/' in it, so no two paths have the same.
+fn joined(path: &SafePath) -> Vec<u8> {
+    let mut text = Vec::new();
+    for name in path.names() {
+        if text.len() > 0 {
+            text.push(b'/');
+        }
+        text.extend_from_slice(name);
+    }
+    text
+}
