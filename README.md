@@ -13,7 +13,25 @@ extracted 3 entries (15 bytes), refused 2. Nothing was written outside ./evil/
 
 Clamp is written in [Rattle](https://github.com/rattle-foundation/rattle), a language like Rust whose compiler checks proofs about the code. A change that breaks a rule doesn't pass `cargo-rattle prove`.
 
-> **Status: 0.1.0, before its first release.** It works on Linux and Windows. There are no downloads yet, so [build it](#build-it).
+> **Status: 0.1.0.** It is new. It runs on Linux and Windows, and on a Mac through Docker.
+
+## Install
+
+**Linux x86-64:** one file with no dependencies, into `~/.local/bin`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mansoor-mamnoon/clamp/main/install.sh | sh
+```
+
+**Windows:** take `clamp-x86_64-windows-unproved.exe` from [the releases](https://github.com/mansoor-mamnoon/clamp/releases/latest), and rename it to `clamp.exe`. It is built without proofs.
+
+**Mac, or anything with Docker:** the image has the proved Linux program and nothing else.
+
+```sh
+docker run --rm --platform linux/amd64 -v "$PWD:/work" ghcr.io/mansoor-mamnoon/clamp x photos.zip
+```
+
+CI signs what it builds: `gh attestation verify FILE --repo mansoor-mamnoon/clamp`.
 
 ## What is proved
 
