@@ -7,6 +7,8 @@ use std::marker::Model;
 pub enum BadName {
     /// There is no name at all, as in `./`.
     Nothing,
+    /// More than 255 bytes in one name, or 4,095 in all. No system takes that.
+    TooLong,
     Absolute,
     Leaves,
     Backslash,
@@ -16,6 +18,9 @@ pub enum BadName {
     LastSpace,
     Device,
 }
+
+/// The longest path that Linux takes, less its final zero.
+const MOST_BYTES: usize = 4095;
 
 /// A path below the target folder. Only `safe_path` and `links::resolve` make one, and every function that touches
 /// the file system takes one, so no other name can reach the system.
@@ -49,6 +54,9 @@ pub fn safe_path(name: &[u8]) -> Result<SafePath, BadName>
     ensures inside { (path : _) → result ≡ Ok path → (folder : _) → specs.IsInside folder (specs.walk folder path) }
     ensures segments { (path : _) → result ≡ Ok path → specs.AllSegments path }
 {
+    if name.len() > MOST_BYTES {
+        return Err(BadName::TooLong);
+    }
     if name.len() > 0 && name[0] == b'/' {
         return Err(BadName::Absolute);
     }
@@ -88,6 +96,9 @@ pub fn check_segment(name: &[u8]) -> Result<(), BadName>
 {
     if name.len() == 0 {
         return Err(BadName::Nothing);
+    }
+    if name.len() > 255 {
+        return Err(BadName::TooLong);
     }
     if name.len() == 2 && name[0] == b'.' && name[1] == b'.' {
         return Err(BadName::Leaves);
