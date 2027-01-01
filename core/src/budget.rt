@@ -47,12 +47,13 @@ impl Budget {
     /// [G2] Pays for bytes before they are written, or refuses.
     ///
     /// `pays` says: whoever gets `Paid` bytes has had their number added to the total.
-    /// `within` says: the total is never above the limit, whatever the answer. `same` says: the limit never moves.
+    /// `refused` says: a refusal costs nothing. `within` says: the total is never above the limit, whatever the answer. `same` says: the limit never moves.
     pub fn pay<'a>(&mut self, bytes: &'a [u8]) -> Option<Paid<'a>>
         ensures pays {
             (paid : _) → result ≡ Some paid
             → (self.new.spent ≡ self.old.spent + length paid.bytes.now) × (paid.bytes ≡ bytes)
         }
+        ensures refused { result ≡ None → self.new.spent ≡ self.old.spent }
         ensures within { self.new.spent ≤ self.new.limit }
         ensures same { self.new.limit ≡ self.old.limit }
     {
