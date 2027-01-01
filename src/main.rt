@@ -17,7 +17,7 @@ use hook::Agent;
 use report::{Job, Report};
 use std::io;
 
-const VERSION: &str = "0.1.1";
+const VERSION: &str = "0.1.2";
 
 const HELP: &str = "\
 clamp - extract zip and tar files from strangers
@@ -232,14 +232,14 @@ fn work(job: Job, path: &[u8], options: &Options) -> u8 {
                 }
             }
             folder.push(b'/');
-            let root = match fs::open_target(&folder) {
-                Ok(root) => root,
+            let (root, written) = match fs::open_target(&folder) {
+                Ok(target) => target,
                 Err(error) => {
                     let text = io::Error::from_raw_os_error(error.0).to_string();
                     return fail(&[&folder, b": ", text.as_bytes()]);
                 }
             };
-            extract::run(&archive, limits, &crc, Some(Place::new(root)), &mut report);
+            extract::run(&archive, limits, &crc, Some(Place::new(root, written)), &mut report);
         }
     }
     report.flush();
