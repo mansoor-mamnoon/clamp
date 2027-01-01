@@ -88,9 +88,17 @@ const BAD_NAME: Errno = Errno(22);
 
 /// Opens the folder that everything is written below.
 #[unconfined]
-pub fn open_target(path: &[u8]) -> Result<Handle, Errno> {
+pub fn open_target(path: &[u8]) -> Result<(Handle, Written), Errno> {
     let path = terminated(path).ok_or(BAD_NAME)?;
-    opened(linux::openat(HERE, &path, OPEN_FOLDER, 0))
+    let folder = opened(linux::openat(HERE, &path, OPEN_FOLDER, 0))?;
+    Ok((folder, Written { total: 0 }))
+}
+
+/// [G2] How many bytes `write` was given for one target folder. Its field is private: only `open_target` makes one,
+/// and only `write` adds to it.
+#[derive(Drop)]
+pub struct Written {
+    total: u64,
 }
 
 /// Makes a folder that the user named. It is an error if it exists.
@@ -159,10 +167,14 @@ pub fn create(folder: &Handle, name: &[u8], executable: bool) -> Result<Handle, 
     opened(linux::openat(folder.descriptor, &name, NEW_FILE, if executable { 0o777 } else { 0o666 }))
 }
 
-/// [G2] Writes bytes to a file that `create` made. It takes nothing but bytes that the budget has paid for.
+/// [G2] Writes bytes to a file that `create` made. It takes nothing but bytes that a budget has paid for, and counts
+/// them before it writes the first.
 #[unconfined]
-pub fn write(file: &Handle, paid: Paid) -> Result<(), Errno> {
+pub fn write(file: &Handle, paid: Paid, written: &mut Written) -> Result<(), Errno>
+    ensures counted { written.new.total ≤ written.old.total + length paid.bytes.now }
+{
     let mut rest = paid.bytes();
+    written.total = written.total.checked_add(rest.len() as u64).ok_or(Errno(27))?;
     while rest.len() > 0 {
         let count = answer(linux::write(file.descriptor, rest))?;
         if count == 0 || count > rest.len() {

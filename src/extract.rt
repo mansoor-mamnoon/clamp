@@ -14,7 +14,7 @@ use clamp_core::unpack::unpack;
 use clamp_core::why::Why;
 use clamp_core::{gzip, tar, zip};
 
-use crate::fs::{self, Errno, Handle};
+use crate::fs::{self, Errno, Handle, Written};
 use crate::report::{Report, State};
 
 ghost { from Rattle.clamp_core.specs use AllSegments };
@@ -89,12 +89,13 @@ pub fn read(data: Vec<u8>, inner: &[u8], limits: Limits, crc: &Crc) -> Result<Ar
 #[derive(Drop)]
 pub struct Place {
     root: Handle,
+    written: Written,
     last: Option<(Vec<Vec<u8>>, Handle)>,
 }
 
 impl Place {
-    pub fn new(root: Handle) -> Place {
-        Place { root, last: None }
+    pub fn new(root: Handle, written: Written) -> Place {
+        Place { root, written, last: None }
     }
 }
 
@@ -134,7 +135,9 @@ fn walk(root: &Handle, names: &[Vec<u8>], count: usize, create: bool) -> Result<
 impl Place {
     /// Opens the folder that holds `path`, unless the last entry was in the same one.
     #[unconfined]
-    fn enter_parent(&mut self, path: &SafePath) -> Result<(), Why> {
+    fn enter_parent(&mut self, path: &SafePath) -> Result<(), Why>
+        ensures same { self.new.written ≡ self.old.written }
+    {
         let names = path.names();
         let count = names.len() - 1;
         if let Some((last, _)) = &self.last {
@@ -157,10 +160,10 @@ impl Place {
     }
 }
 
-/// [G2] `paid` says: if the file was written, this budget has paid for all of its bytes. `same` says: its limit stays.
+/// [G2] `counted` says: what was written grew by no more than what this budget paid. `same` says: its limit stays.
 #[unconfined]
 fn write_file(place: &mut Place, path: &SafePath, bytes: &[u8], executable: bool, budget: &mut Budget) -> Result<(), Why>
-    ensures paid { result ≡ Ok tt → budget.new.spent ≡ budget.old.spent + length bytes.now }
+    ensures counted { place.new.written.total + budget.old.spent ≤ place.old.written.total + budget.new.spent }
     ensures same { budget.new.limit ≡ budget.old.limit }
 {
     place.enter_parent(path)?;
@@ -173,14 +176,16 @@ fn write_file(place: &mut Place, path: &SafePath, bytes: &[u8], executable: bool
         Ok(file) => file,
         Err(error) => return Err(why(error)),
     };
-    match fs::write(&file, paid) {
+    match fs::write(&file, paid, &mut place.written) {
         Ok(()) => Ok(()),
         Err(error) => Err(why(error)),
     }
 }
 
 #[unconfined]
-fn write_symlink(place: &mut Place, path: &SafePath, target: &Target) -> Result<(), Why> {
+fn write_symlink(place: &mut Place, path: &SafePath, target: &Target) -> Result<(), Why>
+    ensures same { place.new.written ≡ place.old.written }
+{
     place.enter_parent(path)?;
     let names = path.names();
     match fs::symlink(place.folder(), segment(names, names.len() - 1), target) {
@@ -190,7 +195,9 @@ fn write_symlink(place: &mut Place, path: &SafePath, target: &Target) -> Result<
 }
 
 #[unconfined]
-fn write_hardlink(place: &mut Place, path: &SafePath, target: &SafePath) -> Result<(), Why> {
+fn write_hardlink(place: &mut Place, path: &SafePath, target: &SafePath) -> Result<(), Why>
+    ensures same { place.new.written ≡ place.old.written }
+{
     place.enter_parent(path)?;
     let names = path.names();
     let old = target.names();
@@ -214,10 +221,15 @@ enum Later {
 
 /// Goes through the archive. `place` is the target folder, or `None` for a check.
 ///
-/// [G2] The answer is the budget that paid for every byte. `limit` says that its limit is the user's `--max-size`.
+/// [G2] It gives `place` back, with the count of what was written. `limit` says: in this run, that grew by no more
+/// than `limits.size`, over all entries. `kept` says: the count isn't lost on the way.
 #[unconfined]
-pub fn run(archive: &Archive, limits: Limits, crc: &Crc, mut place: Option<Place>, report: &mut Report) -> Budget
-    ensures limit { result.limit ≡ limits.size }
+pub fn run(archive: &Archive, limits: Limits, crc: &Crc, mut place: Option<Place>, report: &mut Report) -> Option<Place>
+    ensures limit {
+        (before : _) → place ≡ Some before → (after : _) → result ≡ Some after
+        → after.written.total ≤ before.written.total + limits.size
+    }
+    ensures kept { result ≡ None → place ≡ None }
 {
     let data = archive.data.as_slice();
     let mut budget = Budget::new(limits.size);
@@ -230,7 +242,7 @@ pub fn run(archive: &Archive, limits: Limits, crc: &Crc, mut place: Option<Place
         if count > limits.files {
             report.entry(entry, State::Stopped, Some(Why::TooManyFiles));
             report.stop(Why::TooManyFiles, budget.spent());
-            return budget;
+            return place;
         }
         let target = match target_of(data, entry, crc, limits) {
             Ok(target) => target,
@@ -280,7 +292,7 @@ pub fn run(archive: &Archive, limits: Limits, crc: &Crc, mut place: Option<Place
                 // What comes after it might still fit, but half an archive with holes in it helps nobody.
                 report.entry(entry, State::Stopped, Some(Why::OverLimit));
                 report.stop(Why::OverLimit, budget.spent());
-                return budget;
+                return place;
             }
             Err(why) => report.entry(entry, State::Refused, Some(why)),
         }
@@ -309,7 +321,7 @@ pub fn run(archive: &Archive, limits: Limits, crc: &Crc, mut place: Option<Place
         }
     }
     report.finish(budget.spent());
-    budget
+    place
 }
 
 /// Judges the entries by their headers alone. That is `clamp ls`.
