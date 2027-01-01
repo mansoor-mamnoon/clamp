@@ -1,6 +1,6 @@
 # Architecture
 
-![The program in src calls the rules in core, which use the vendored inflate. Only src/fs.rt makes system calls that change the disk.](docs/img/architecture.svg)
+![The program in src calls the rules in core, which use the vendored inflate. Only src/fs.rt makes the system calls that extraction changes the disk with.](docs/img/architecture.svg)
 
 Clamp has two crates of its own:
 
@@ -13,7 +13,7 @@ The functions in [`src/fs.rt`](src/fs.rt) can't be called with just any bytes:
 
 | Type or proof | Only made by | Which proves | Wanted by |
 | :- | :- | :- | :- |
-| `SafePath`, `IsSegment` | `path::safe_path` | It stays inside the target folder, and each part is one plain name (G1, G5) | `enter`, `create`, `symlink`, `hardlink` |
+| `SafePath`, `IsSegment` | `path::safe_path`, and for one name `path::check_segment` | It stays inside the target folder, and each part is one plain name (G1, G5) | `enter`, `create`, `symlink`, `hardlink` |
 | `Paid` | `Budget::pay` | These bytes fit in what is left of `--max-size` (G2) | `write` |
 | `Written` | `fs::open_target` | How many bytes `write` was given for this target folder (G2) | `write` |
 | `Target` | `links::resolve` | From the link's folder, it leads to a place inside (G4) | `symlink` |
@@ -29,6 +29,7 @@ Rattle can't state in a contract what an `#[unconfined]` function does to the di
 What a mistake in `src` could still do, with every proof intact:
 
 - `main` could pass on a wrong limit, or open a wrong target folder.
+- `run` could pass a wrong `--max-ratio` to `unpack`.
 - Code outside `fs.rt` could go around it, with `std::fs` or a system call of its own.
 - It could call `make_target` or `open_target` again. Both take plain bytes, since the user names that folder. `make_target` would make a folder anywhere, and `open_target` gives a new count that starts at zero.
 - `extract.rt` could put the right bytes under the wrong safe name, or give a link the target of another link. Each target is checked for the folder of its own link.
@@ -36,7 +37,7 @@ What a mistake in `src` could still do, with every proof intact:
 
 The tests are there for these.
 
-`fs.rt` walks a path itself, one `openat` with `O_NOFOLLOW` for each folder. Files are made with `O_EXCL`, so nothing that exists is opened for writing, not even a link.
+`extract.rt` walks a path itself, with one call of `fs::enter` and so one `openat` with `O_NOFOLLOW` for each folder. Files are made with `O_EXCL`, so nothing that exists is opened for writing, not even a link.
 
 ## What happens to an entry
 
@@ -80,7 +81,7 @@ What `core` is proved to do and what it isn't:
 
 - The readers are proved to be safe, not to be right. That `zip.rt` finds the entries that `unzip` finds is tested.
 - `Taken` has no contract, only a proof that it ends without a panic.
-- `extract.rt` has contracts for how much is written only. That links come last has none.
+- `extract.rt` has contracts for how much is written, and `walk` asks for checked names. That links come last has none.
 
 ## Notes on the tools
 

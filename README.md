@@ -15,7 +15,7 @@ Clamp extracts zip, tar, tar.gz and gz files from strangers, and from your AI ag
 
 Clamp is written in [Rattle](https://github.com/rattle-foundation/rattle), a language like Rust whose compiler checks proofs about the code. If you break one of the proved rules, `cargo-rattle prove` refuses the program.
 
-> **Status: 0.1.0.** It is new. It runs on Linux and Windows, and on a Mac through Docker.
+> **Status: 0.1.2.** It is new. It runs on Linux and Windows, and on a Mac through Docker.
 
 ## Install
 
@@ -27,7 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/mansoor-mamnoon/clamp/main/install.
 
 **Windows:** take `clamp-x86_64-windows-unproved.exe` from [the releases](https://github.com/mansoor-mamnoon/clamp/releases/latest), and rename it to `clamp.exe`. It is built without proofs.
 
-**Mac, or anything with Docker:** the image has the proved Linux program and nothing else.
+**Mac, or anything with Docker:** the image has the proved Linux program and its licenses, and nothing else.
 
 ```sh
 docker run --rm --platform linux/amd64 -v "$PWD:/work" ghcr.io/mansoor-mamnoon/clamp x photos.zip
