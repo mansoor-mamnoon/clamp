@@ -39,8 +39,8 @@ CI signs what it builds: `gh attestation verify FILE --repo mansoor-mamnoon/clam
 
 | | Guarantee | How |
 | :- | :- | :- |
-| **G1** | Every path that Clamp writes is inside the target folder. No `..`, absolute path, drive letter or `\\server\share`. | Proved for every name, and each call that makes a file or folder needs that proof |
-| **G2** | The bytes written never exceed `--max-size` (1 GiB), and no entry unpacks to more than `--max-ratio` times its size (1000). | Counting and unpacking proved, and that extraction uses the budget with your limit |
+| **G1** | Every path that Clamp writes is inside the target folder. No `..`, absolute path, drive letter or `\\server\share`. | Proved for every name, and each call in `fs.rt` that makes something inside the target folder needs that proof |
+| **G2** | The bytes written never exceed `--max-size` (1 GiB), and no entry unpacks to more than `--max-ratio` times its size (1000). | Counting and unpacking proved, and that all files of a run together stay under the limit that `run` is given. [What that rests on](ARCHITECTURE.md#how-a-rule-reaches-the-disk) |
 | **G3** | The zip, tar and gzip readers never panic, never read outside their buffer, never overflow a number, and always end. | Proved for every input |
 | **G4** | Links are refused. With `--links=inside`, a symlink is made only if its target is inside the target folder, and never written through. | The rule for targets proved. That each link gets its own target, and that links come last, tested |
 | **G5** | Names that Windows or macOS would change are refused: `CON`, `nul.txt`, `a.`, `file:stream`, and two entries that differ only by case or Unicode form. | Single names proved, clashes tested |
@@ -52,6 +52,7 @@ CI signs what it builds: `gh attestation verify FILE --repo mansoor-mamnoon/clam
 - **That the system does what a call says.** Clamp hands the kernel one checked name at a time, relative to an open folder, and never follows a link. If another program changes the target folder at the same moment, the proofs say nothing about it.
 - **That the list of names in G5 is complete.** It has what we know of. The proof says that Clamp follows it.
 - **That two entries never land on one file.** This check is tested, not proved.
+- **That nothing goes around `src/fs.rt`.** The contracts are on its functions. Code elsewhere in `src` that called the system by itself would still prove. [The full list](ARCHITECTURE.md#how-a-rule-reaches-the-disk) of such mistakes is short.
 - **That the command line hands on your options.** If `main` passed a wrong `--max-size`, the proofs would hold for that wrong number.
 - **Memory.** Clamp keeps the archive and one unpacked entry in memory (for `.tar.gz`, the whole tar).
 - **The output and the agent hook** have no contracts. `clamp hook install` writes the agent's settings file, which is the one file that Clamp changes outside of a target folder.
