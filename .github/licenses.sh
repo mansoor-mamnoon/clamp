@@ -7,6 +7,7 @@ set -eu
     "vendor/NOTICE-RATTLE|Rattle: its standard library, and the DEFLATE decoder in vendor/. Notice of the project" \
     "vendor/LICENSE-APACHE|Rattle: license" \
     "vendor/LICENSE-ZLIB|zlib, which one file of the decoder adapts" \
+    "vendor/LICENSE-ZLIB-NG.md|zlib-ng, which vendor/common/src/output.rt is close to" \
     "licenses/LICENSE-UNICODE|Unicode Character Database, which core/src/tables.rt is made from" \
     "vendor/NOTICE|Rattle: notice of its rattle/ folder"
   do
